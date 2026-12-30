@@ -1,0 +1,40 @@
+name: 시험 - 모델 비교
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  TZ: Asia/Seoul
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: python3 briefing/briefing.py --save cands.json
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: cands, path: cands.json, retention-days: 1 }
+  judge:
+    needs: collect
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [claude-sonnet, "z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free", "prime-intellect/intellect-4:free"]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: cands }
+      - if: matrix.model == 'claude-sonnet'
+        run: npm install -g @anthropic-ai/claude-code@2.1.358
+      - if: matrix.model == 'claude-sonnet'
+        run: python3 briefing/briefing.py --judge cands.json
+        env: { CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
+      - if: matrix.model != 'claude-sonnet'
+        run: python3 briefing/briefing.py --judge cands.json --model "$MODEL"
+        env:
+          MODEL: ${{ matrix.model }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

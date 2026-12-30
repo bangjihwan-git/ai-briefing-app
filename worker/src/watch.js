@@ -11,7 +11,8 @@ export function decide(minute, run, day) {
   return todo;
 }
 
-async function dispatch(env) {
+/** GitHub에 실행을 요청하고 토큰 만료일을 돌려준다 */
+export async function dispatch(env) {
   if (!env.GH_DISPATCH_TOKEN) throw new Error("GitHub 토큰이 등록되지 않음");
   const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/briefing.yml/dispatches`, {
     method: "POST",
@@ -22,6 +23,7 @@ async function dispatch(env) {
     body: JSON.stringify({ ref: "main" }),
   });
   if (!res.ok) throw new Error(`GitHub 실행 요청 실패 (${res.status})`);
+  return res.headers.get("github-authentication-token-expiration");
 }
 
 export async function watch(env, now, { pushDay, pushAll }) {

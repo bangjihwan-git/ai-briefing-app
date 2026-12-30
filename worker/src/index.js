@@ -1,7 +1,7 @@
 import { checkKey, hasSession, sameSecret, sessionCookie } from "./auth.js";
 import { message, publicKey, send } from "./push.js";
 import { DATE, kstDate, loadDays, loadState, saveDay, search } from "./store.js";
-import { watch } from "./watch.js";
+import { dispatch, watch } from "./watch.js";
 
 const json = (data, status = 200, headers = {}) =>
   Response.json(data, { status, headers: { "cache-control": "no-store", ...headers } });
@@ -64,6 +64,14 @@ async function collectorApi(route, request, env, url) {
     const date = url.searchParams.get("date");
     return DATE.test(date) ? json(await loadState(env.DB, date)) : json({ error: "date" }, 400);
   }
+  if (route === "POST /api/dispatch") {
+    // 토큰을 새로 등록한 뒤 09시를 기다리지 않고 확인하는 용도
+    try {
+      return json({ ok: true, expires: await dispatch(env) });
+    } catch (e) {
+      return json({ error: e.message }, 502);
+    }
+  }
   const body = await request.json().catch(() => null);
   if (route === "POST /api/ingest") {
     const bad = body ? badPayload(body) : "JSON";
@@ -77,7 +85,7 @@ async function collectorApi(route, request, env, url) {
 
 async function api(request, env, url) {
   const route = `${request.method} ${url.pathname}`;
-  if (["GET /api/state", "POST /api/ingest", "POST /api/notify"].includes(route)) return collectorApi(route, request, env, url);
+  if (["GET /api/state", "POST /api/ingest", "POST /api/notify", "POST /api/dispatch"].includes(route)) return collectorApi(route, request, env, url);
 
   let body = {};
   if (request.method !== "GET") {

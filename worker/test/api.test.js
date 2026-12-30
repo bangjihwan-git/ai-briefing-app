@@ -54,7 +54,7 @@ test("권한: 브라우저와 수집기의 주소가 서로 나뉜다", async ()
     assert.equal((await call(env, "GET", p, null, bearer)).status, 401);
     assert.equal((await call(env, "GET", p, null, user)).status, 200);
   }
-  for (const [m, p] of [["GET", "/api/state?date=2026-12-30"], ["POST", "/api/ingest"], ["POST", "/api/notify"]]) {
+  for (const [m, p] of [["GET", "/api/state?date=2026-12-30"], ["POST", "/api/ingest"], ["POST", "/api/notify"], ["POST", "/api/dispatch"]]) {
     assert.equal((await call(env, m, p, m === "POST" ? {} : null, user)).status, 401);
     assert.equal((await call(env, m, p, m === "POST" ? {} : null, { authorization: "Bearer x" })).status, 401);
   }

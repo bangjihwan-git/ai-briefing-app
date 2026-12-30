@@ -5,6 +5,7 @@ workers_dev = true
 preview_urls = false
 
 [assets]
+binding = "ASSETS"
 directory = "public"
 run_worker_first = ["/api/*"]
 

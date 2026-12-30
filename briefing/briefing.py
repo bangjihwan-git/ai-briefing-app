@@ -356,7 +356,7 @@ def ask_openrouter(model, prompt, limit):
     schema = json.loads(json.dumps(SCHEMA))
     for o in (schema, schema["properties"]["items"]["items"]):
         o["additionalProperties"] = False
-    body = {"model": model, "messages": [{"role": "user", "content": prompt}],
+    body = {"model": model, "reasoning": {"effort": "low"}, "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "briefing", "strict": True, "schema": schema}}}
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(body).encode(), {
         "Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"], "Content-Type": "application/json"})

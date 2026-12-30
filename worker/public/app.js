@@ -124,16 +124,17 @@ let me;
 const warn = (...kids) => el("div", { class: "note warn" }, ...kids);
 const paint = (color) => { document.querySelector("meta[name=theme-color]").content = color; };
 
-/** 한 주 달력. 브리핑이 있는 날만 누를 수 있다 */
-function strip(date, dates, href) {
+/** 한 주 달력. 오늘까지는 모두 누를 수 있고, 브리핑이 없는 날은 흐리게 보인다 */
+function strip(date, dates, href, mark = true) {
   const from = monday(date);
   const older = dates.find((d) => d < from), newer = dates.findLast((d) => d > addDays(from, 6));
   const edge = (to, sign, label) => (to ? el("a", { class: "edge", href: href(to), "aria-label": label }, sign) : el("span", { class: "edge", "aria-hidden": "true" }));
   return el("nav", { class: "strip", "aria-label": "날짜 선택" }, edge(older, "‹", "이전 주"),
     [0, 1, 2, 3, 4, 5, 6].map((i) => {
       const d = addDays(from, i), inner = [el("span", {}, DAYS[weekday(d)]), el("b", {}, String(+d.slice(8)))];
-      return dates.includes(d) || d === date
-        ? el("a", { href: `/?d=${d}`, class: `d${weekday(d)}`, "aria-label": short(d), "aria-current": d === date && "date" }, ...inner)
+      const label = `${short(d)} ${DAYS[weekday(d)]}요일${d === me.today ? ", 오늘" : ""}${dates.includes(d) ? "" : ", 브리핑 없음"}`;
+      const cls = `d${weekday(d)}${dates.includes(d) ? "" : " none"}${d === me.today ? " today" : ""}`;
+      return d <= me.today ? el("a", { href: `/?d=${d}`, class: cls, "aria-label": label, "aria-current": mark && d === date && "date" }, ...inner)
         : el("span", { class: "none" }, ...inner);
     }), edge(newer, "›", "다음 주"));
 }
@@ -144,14 +145,15 @@ async function dayView(asked) {
   paint(COLORS[w]);
   const picks = day?.items.filter((c) => c.field !== "paper" && c.result.verdict === "도입 추천").length;
   const line = !day ? "" : day.error ? "요약하지 못해 링크만 모았습니다" : !day.items.length ? "새로 소개할 소식이 없습니다"
-    : `${day.merged ? "주말까지 " : ""}${day.items.length}건을 골랐고, ${picks ? `도구와 소식 ${picks}건은 써 볼 만합니다` : "바로 쓸 만한 것은 없습니다"}`;
+    : `${day.merged ? "주말까지 " : ""}${day.items.length}건 중 ${picks ? `도입 추천 ${picks}건` : "도입 추천은 없습니다"}`;
   const top = el("header", { class: `top d${w}` }, el("div", { class: "wrap" },
-    el("h1", {}, el("span", { class: "num" }, String(+date.slice(8))), el("span", { class: "when" }, `${+date.slice(5, 7)}월`, el("br"), `${DAYS[w]}요일`)),
-    line && el("p", { class: "line" }, line), strip(date, dates, (d) => `/?d=${d}`)));
+    el("div", { class: "line" }, el("h1", { "aria-label": `${short(date)} ${DAYS[w]}요일` }, `${+date.slice(5, 7)}월`), line && el("p", {}, line)),
+    strip(date, dates, (d) => `/?d=${d}`)));
   const prev = dates.find((d) => d < date), failed = Object.keys(day?.failed ?? {});
   if (!day) {
-    return { top, body: [el("p", { class: "empty" }, date === me.today ? "아직 정리 전입니다. 매일 오전 9시에 정리합니다. " : "이 날짜의 브리핑이 없습니다. ",
-      prev && el("a", { href: `/?d=${prev}` }, `${short(prev)} 브리핑 보기`))] };
+    const near = prev ?? dates.at(-1);
+    return { top, body: [el("p", { class: "empty" }, date === me.today ? "아직 정리 전입니다. 매일 오전 9시에 정리합니다. " : `${short(date)}에는 정리한 브리핑이 없습니다. `,
+      near && el("a", { href: `/?d=${near}` }, `${short(near)} 브리핑 보기`))] };
   }
   return { top, body: [
     day.error && warn("모든 모델이 요약에 실패했습니다. ", day.error),
@@ -171,7 +173,7 @@ async function weekView(asked) {
   const bad = days.filter((d) => !d.ok).map((d) => short(d.date)).reverse();
   return {
     top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, `${short(from)}부터 ${short(to)}`),
-      el("p", { class: "line" }, `${days.length}일 동안 ${items.length}건`), strip(from, dates, (d) => `/?w=${monday(d)}`))),
+      el("p", { class: "line" }, `${days.length}일 동안 ${items.length}건`), strip(from, dates, (d) => `/?w=${monday(d)}`, false))),
     body: [bad.length > 0 && warn(`정리에 실패한 날: ${bad.join(", ")}`), browser(items, { showDay: true, empty: "이 주에는 소식이 없습니다" })],
   };
 }

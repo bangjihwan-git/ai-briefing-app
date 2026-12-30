@@ -11,7 +11,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "ai-briefing"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "7faef406-7a2a-427f-bedb-f324537d6eec"
 
 [observability]
 enabled = true

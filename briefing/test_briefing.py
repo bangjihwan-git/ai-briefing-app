@@ -31,7 +31,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(b.carry_over(days + [saved("2027-01-04", True, 4)], MON + dt.timedelta(1)), [])
 
     def test_compose(self):
-        c = [{"result": res(1, verdict="도입 추천")}]
+        c = [{"field": "eco", "result": res(1, verdict="도입 추천")}]
         self.assertEqual(b.compose(c, {}, None, False, False), "1건 · 도입 추천 1")
         self.assertEqual(b.compose(c, {"HN": "x"}, None, True, False), "1건 · 도입 추천 1 · 주말 소식 포함 / 수집 실패: HN")
         self.assertIsNone(b.compose(c, {}, None, False, True))
@@ -46,13 +46,15 @@ class Rules(unittest.TestCase):
     def test_check_results(self):
         repo = dict(repo="x/r", license="MIT", pushed=str(MON), archived=False)
         cands = [cand(1, **repo), cand(2, **{**repo, "license": None}), cand(3, **{**repo, "pushed": "2026-01-01"}),
-                 cand(4, "agent", hn_points=60, desc="")] + [cand(i, "paper") for i in range(5, 10)]
+                 cand(4, "agent", hn_points=60, desc="")] + [cand(i, "paper") for i in range(5, 15)]
         rs = [res(1, verdict="도입 추천"), res(1), res(99), res(2, verdict="도입 추천"), res(3, verdict="도입 추천"),
-              res(4, "agent", "도입 추천")] + [res(i, "paper") for i in range(5, 10)]
+              res(4, "agent", "도입 추천")] + [res(i, "paper") for i in range(5, 15)]
         out = b.check_results(rs, cands, MON, 15)
         self.assertEqual([c["result"]["verdict"] for c in out[:4]], ["도입 추천", "지켜보기", "지켜보기", "지켜보기"])
-        self.assertEqual(sum(c["field"] == "paper" for c in out), 3)
-        self.assertEqual(len(b.check_results(rs, cands, MON, 2)), 2)
+        self.assertEqual(sum(c["field"] == "paper" for c in out), b.MAX_PAPER)
+        few = b.check_results(rs, cands, MON, 2)  # 논문은 상한과 따로 센다
+        self.assertEqual(sum(c["field"] != "paper" for c in few), 2)
+        self.assertEqual(sum(c["field"] == "paper" for c in few), b.MAX_PAPER)
 
     def test_select_history(self):
         groups = [[] for _ in b.SOURCES]

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AI 브리핑</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<main>
+  <h1>AI 브리핑 시험</h1>
+  <p id="opened" hidden></p>
+  <form id="login" hidden>
+    <input type="text" name="username" value="ai-briefing" autocomplete="username" hidden>
+    <label for="key">로그인 키</label>
+    <input id="key" name="key" type="password" autocomplete="current-password" required>
+    <button>로그인</button>
+  </form>
+  <section id="home" hidden>
+    <p>로그인됨</p>
+    <button id="on" type="button">알림 켜기</button>
+    <button id="test" type="button">10초 뒤 시험 알림</button>
+  </section>
+  <p id="status" role="status"></p>
+  <pre id="info"></pre>
+</main>
+</body>
+</html>

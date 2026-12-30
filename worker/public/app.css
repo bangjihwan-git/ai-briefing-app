@@ -1,0 +1,14 @@
+:root{color-scheme:light dark;--bg:#eef2f5;--sheet:#fff;--ink:#16202a;--sub:#566472;--line:#d3dbe2;--link:#0b57a4}
+@media (prefers-color-scheme:dark){:root{--bg:#141b22;--sheet:#1c252e;--ink:#e6ecf1;--sub:#9fadba;--line:#33404c;--link:#8cc0f5}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 -apple-system,"Apple SD Gothic Neo",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:480px;margin:0 auto;padding:calc(32px + env(safe-area-inset-top)) 20px 48px}
+h1{font-size:28px;margin:0 0 20px}
+label{display:block;font-weight:600;margin-bottom:6px}
+input,button{width:100%;min-height:48px;font:inherit;border-radius:8px;border:1px solid var(--line);padding:8px 14px;margin-bottom:12px}
+input{background:var(--sheet);color:var(--ink)}
+button{background:var(--ink);color:var(--bg);font-weight:700;cursor:pointer}
+button:disabled{opacity:.5}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+pre{white-space:pre-wrap;color:var(--sub);font-size:14px}

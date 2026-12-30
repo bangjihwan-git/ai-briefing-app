@@ -1,0 +1,14 @@
+{
+  "name": "ai-briefing-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "http_ece": "^1.2.3",
+    "wrangler": "^4.172.1"
+  }
+}

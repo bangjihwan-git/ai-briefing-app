@@ -2,6 +2,7 @@
 
 사용법: briefing.py                 수집·판단해 앱에 저장하고 알림을 보낸다. 오늘 결과가 있으면 바로 끝난다
         briefing.py --force         오늘 결과가 있어도 다시 만든다
+        briefing.py --date 날짜     놓친 날의 브리핑을 만든다 (순위처럼 그날에만 볼 수 있는 출처는 뺀다)
         briefing.py --dry-run       저장하지 않고 화면에 출력한다
         briefing.py --save 파일     수집만 하고 후보를 저장한다
         briefing.py --judge 파일 [--model 이름]   저장한 후보로 판단만 시험한다
@@ -51,8 +52,8 @@ def fetch(url):
         return r.read().decode("utf-8", "replace")
 
 
-def gh(path):
-    p = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+def gh(*args):
+    p = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise RuntimeError("gh: " + (p.stderr.strip() or "실패")[:150])
     return json.loads(p.stdout)
@@ -86,7 +87,13 @@ def search_repos(field, query, n):
     return [repo_item(field, r) for r in gh("search/repositories?" + q)["items"]]
 
 
+def is_past(today):
+    return today < dt.date.today()
+
+
 def src_trending(since, today):
+    if is_past(today):
+        return []  # 지금 순위만 볼 수 있다
     out, seen = [], set()
     for span, word, label in (("daily", "today", "오늘"), ("weekly", "this week", "이번 주")):
         for b in fetch(f"https://github.com/trending?since={span}").split("Box-row")[1:]:
@@ -108,64 +115,84 @@ def src_trending(since, today):
 
 
 def src_popular(since, today):
+    if is_past(today):
+        return []
     return search_repos("eco", f"topic:claude-code pushed:>{today - dt.timedelta(30)}", 50)
 
 
 def src_new(since, today):
-    return search_repos("eco", f"claude code created:>{today - dt.timedelta(30)} stars:>100", 20)
+    return search_repos("eco", f"claude code created:{today - dt.timedelta(30)}..{today} stars:>100", 20)
 
 
 def src_multi(since, today):
+    if is_past(today):
+        return []
     return search_repos("agent", f"claude codex gemini pushed:>{today - dt.timedelta(30)} stars:>300", 40)
+
+
+def releases(repo, since):
+    """since까지 거슬러 올라가며 정식 출시를 모은다. 첨부 파일이 많은 저장소는 REST 목록이 시간 초과라 GraphQL을 쓴다"""
+    owner, name = repo.split("/")
+    out, after = [], ""
+    for _ in range(6):
+        q = f"""{{repository(owner:"{owner}",name:"{name}"){{releases(first:50{after},orderBy:{{field:CREATED_AT,direction:DESC}}){{
+            pageInfo{{hasNextPage endCursor}}
+            nodes{{tag_name:tagName published_at:publishedAt html_url:url body:description isPrerelease isDraft}}}}}}}}"""
+        page = gh("graphql", "-f", "query=" + q)["data"]["repository"]["releases"]
+        rows = [r for r in page["nodes"] if not r["isDraft"]]
+        out += [r for r in rows if not r["isPrerelease"]]
+        if not page["pageInfo"]["hasNextPage"] or (rows and rows[-1]["published_at"][:10] < str(since)):
+            break
+        after = f',after:"{page["pageInfo"]["endCursor"]}"'
+    return out
 
 
 def src_claude_code(since, today):
     out = []
-    for r in gh("repos/anthropics/claude-code/releases?per_page=20"):
+    for r in releases("anthropics/claude-code", since) if is_past(today) else gh("repos/anthropics/claude-code/releases?per_page=20"):
         body = (r["body"] or "").strip()
         lines = [x for x in body.splitlines() if x.strip().startswith(("-", "*"))]
-        if r["published_at"][:10] < str(since) or all("Bug fixes and reliability" in x for x in lines):
+        if not str(since) <= r["published_at"][:10] <= str(today) or all("Bug fixes and reliability" in x for x in lines):
             continue
         out.append(item("agent", "Claude Code " + r["tag_name"].lstrip("v"), r["html_url"], body[:8000],
                         date=r["published_at"][:10], release="claude-code"))
     return out
 
 
-def latest_release(repo, name, since):
-    r = gh(f"repos/{repo}/releases/latest")
-    if r["published_at"][:10] < str(since):
-        return []
-    ver = re.sub(r"^(rust-)?v", "", r["tag_name"])
-    return [item("agent", f"{name} {ver}", r["html_url"], (r["body"] or "")[:5000], date=r["published_at"][:10])]
+def latest_release(repo, name, since, today):
+    rows = releases(repo, since) if is_past(today) else [gh(f"repos/{repo}/releases/latest")]
+    return [item("agent", f"{name} " + re.sub(r"^(rust-)?v", "", r["tag_name"]), r["html_url"], (r["body"] or "")[:5000],
+                 date=r["published_at"][:10])
+            for r in rows if str(since) <= r["published_at"][:10] <= str(today)]
 
 
 def src_codex(since, today):
-    return latest_release("openai/codex", "Codex", since)
+    return latest_release("openai/codex", "Codex", since, today)
 
 
 def src_gemini(since, today):
-    return latest_release("google-gemini/gemini-cli", "Gemini CLI", since)
+    return latest_release("google-gemini/gemini-cli", "Gemini CLI", since, today)
 
 
-def rss(url, since):
+def rss(url, since, today):
     out = []
     items = list(ET.fromstring(fetch(url)).iter("item"))
     if not items:
         raise RuntimeError("RSS가 비어 있음")
     for x in items:
         date = email.utils.parsedate_to_datetime(x.findtext("pubDate")).astimezone().date()
-        if date >= since:
+        if since <= date <= today:
             out.append(item("agent", x.findtext("title"), x.findtext("link"), plain(x.findtext("description"))[:600],
                             date=str(date)))
     return out[:15]
 
 
 def src_openai(since, today):
-    return rss("https://openai.com/news/rss.xml", since)
+    return rss("https://openai.com/news/rss.xml", since, today)
 
 
 def src_google(since, today):
-    return rss("https://blog.google/technology/ai/rss/", since)
+    return rss("https://blog.google/technology/ai/rss/", since, today)
 
 
 def src_anthropic(since, today):
@@ -179,7 +206,7 @@ def src_anthropic(since, today):
             continue
         found += 1
         desc = re.search(r"<p[^>]*>(.*?)</p>", m[3], re.S)
-        if date >= since:
+        if since <= date <= today:
             out.setdefault(m[1], item("agent", m[2], "https://www.anthropic.com" + m[1],
                                       plain(desc[1])[:600] if desc else "", date=str(date)))
     if not found:
@@ -188,10 +215,11 @@ def src_anthropic(since, today):
 
 
 def src_hn(since, today):
-    ts, out = int(time.mktime(since.timetuple())), {}
+    ts, end = (int(time.mktime(d.timetuple())) for d in (since, today + dt.timedelta(1)))
+    out = {}
     for q in ("claude", "codex", "gemini", "coding agent"):
         p = urllib.parse.urlencode({"query": q, "tags": "story", "hitsPerPage": 30,
-                                    "numericFilters": f"points>50,created_at_i>{ts}"})
+                                    "numericFilters": f"points>50,created_at_i>{ts},created_at_i<{end}"})
         for h in json.loads(fetch("https://hn.algolia.com/api/v1/search?" + p))["hits"]:
             if TOPIC.search(h["title"]):
                 talk = "https://news.ycombinator.com/item?id=" + h["objectID"]
@@ -201,13 +229,17 @@ def src_hn(since, today):
 
 
 def src_papers(since, today):
-    papers = json.loads(fetch("https://huggingface.co/api/daily_papers?limit=100"))
-    low = str(today - dt.timedelta(WINDOW_DAYS))
+    url, low = "https://huggingface.co/api/daily_papers?", str(today - dt.timedelta(WINDOW_DAYS))
+    if is_past(today):
+        low = str(since)
+        papers = [p for d in (since, today) for p in json.loads(fetch(f"{url}date={d}"))]
+    else:
+        papers = json.loads(fetch(url + "limit=100"))
     out = [item("paper", p["title"], "https://arxiv.org/abs/" + p["paper"]["id"], plain(p["summary"])[:2000],
                 date=p["paper"].get("submittedOnDailyAt", p["publishedAt"])[:10], upvotes=p["paper"].get("upvotes", 0),
                 code=p["paper"].get("githubRepo"))
            for p in papers if p["paper"].get("submittedOnDailyAt", p["publishedAt"])[:10] >= low]
-    if not out:
+    if not out and not is_past(today):  # 주말에는 새 논문이 없다
         raise RuntimeError("최근 논문 0건")
     return sorted(out, key=lambda x: -x["upvotes"])
 
@@ -546,6 +578,8 @@ def build(state, today, broken=None):
     since = today - dt.timedelta(WINDOW_DAYS)
     if days:
         since = max(since, dt.date.fromisoformat(days[-1]["date"]) - dt.timedelta(1))
+    if is_past(today):
+        carried, since = [], today - dt.timedelta(1)
     log(f"시작: {today}, 수집 기간 {since}부터, 주말 소식 {len(carried)}건")
     groups, failed = collect(since, today, broken)
     for s, g in zip(SOURCES, groups):
@@ -568,11 +602,17 @@ def build(state, today, broken=None):
     chosen, model, note, error = judge(make_prompt(cands, merged), check, started) if cands else ([], None, None, None)
     raw = [{k: c[k] for k in ("field", "title", "url")} for f in ("eco", "agent", "paper")
            for c in [c for c in cands if c["field"] == f][:10]] if error else []
+    message = compose(chosen, failed, error, merged, weekend and not is_past(today))
+    if note:
+        note = f"예비 모델을 쓴 이유: {note}"
+    if is_past(today):
+        note = " ".join(filter(None, ["나중에 가져온 브리핑이라 GitHub 인기 순위는 빠졌습니다.", note]))
+        message = f"{today.month}월 {today.day}일 {message}"
     return {
         "date": str(today), "ok": not error and len(failed) < len(SOURCES), "merged": merged, "notified": not weekend,
         "model": model, "note": note, "error": error, "failed": failed, "raw": raw, "items": chosen,
         "history": [{"url": norm(u), "stars": c.get("stars")} for c in chosen for u in c.get("urls") or [c["url"]]],
-        "message": compose(chosen, failed, error, merged, weekend),
+        "message": message, "again": is_past(today),
     }
 
 
@@ -589,6 +629,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--force", action="store_true")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--date", type=lambda s: dt.date.fromisoformat(s) if s else None, help="비우면 오늘")
     p.add_argument("--save", type=Path)
     p.add_argument("--judge", type=Path)
     p.add_argument("--model", default=CLAUDE)
@@ -596,7 +637,9 @@ def main():
     a = p.parse_args()
     if time.strftime("%z") != "+0900":
         sys.exit("TZ=Asia/Seoul로 실행해야 한다")
-    today = dt.date.today()
+    today = a.date or dt.date.today()
+    if not dt.timedelta(0) <= dt.date.today() - today <= dt.timedelta(30):
+        sys.exit("최근 30일 안의 날짜만 만들 수 있다")
     if a.judge:
         cands = json.loads(a.judge.read_text())
         prompt, t = make_prompt(cands, False), time.time()
@@ -615,6 +658,9 @@ def main():
         log(f"후보 {len(cands)}건 저장, 실패 {list(failed)}")
         return
     state = {"done": False, "history": [], "days": []} if a.dry_run else api(f"/api/state?date={today}")
+    if state.get("paused") and not (a.force or a.date):
+        log("앱에서 수집을 멈춰 두어 끝냄")
+        return
     if state["done"] and not a.force:
         log("오늘 브리핑이 이미 있어 끝냄")
         return

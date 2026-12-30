@@ -1,5 +1,5 @@
 // 09시대에 5분마다 깨어나 실행을 요청하고, 결과가 없으면 알린다
-import { kst, kstDate } from "./store.js";
+import { isPaused, kst, kstDate } from "./store.js";
 
 /** 지금 할 일을 정한다. minute은 09:00부터 지난 분 */
 export function decide(minute, run, day) {
@@ -12,7 +12,7 @@ export function decide(minute, run, day) {
 }
 
 /** GitHub에 실행을 요청하고 토큰 만료일을 돌려준다 */
-export async function dispatch(env) {
+export async function dispatch(env, inputs = {}) {
   if (!env.GH_DISPATCH_TOKEN) throw new Error("GitHub 토큰이 등록되지 않음");
   const res = await fetch(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/briefing.yml/dispatches`, {
     method: "POST",
@@ -20,13 +20,14 @@ export async function dispatch(env) {
       authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`, accept: "application/vnd.github+json",
       "user-agent": "ai-briefing-worker", "content-type": "application/json",
     },
-    body: JSON.stringify({ ref: "main" }),
+    body: JSON.stringify({ ref: "main", inputs }),
   });
   if (!res.ok) throw new Error(`GitHub 실행 요청 실패 (${res.status})`);
   return res.headers.get("github-authentication-token-expiration");
 }
 
 export async function watch(env, now, { pushDay, pushAll }) {
+  if (await isPaused(env.DB)) return;
   const date = kstDate(now);
   const minute = (kst(now).getUTCHours() - 9) * 60 + kst(now).getUTCMinutes();
   const [runs, days] = await env.DB.batch([

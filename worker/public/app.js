@@ -134,6 +134,14 @@ function browser(items, { raw = [], showDay = false, empty = "새로 소개할 �
 let me;
 
 const warn = (...kids) => el("div", { class: "note warn" }, ...kids);
+const gear = () => {
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg"), path = document.createElementNS(NS, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", "M4 7h9m5 0h2M4 17h2m5 0h9M15.5 4.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM8.5 14.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z");
+  svg.append(path);
+  return el("a", { class: "gear", href: "/?s", "aria-label": "설정" }, svg);
+};
 const paint = (color) => { document.querySelector("meta[name=theme-color]").content = color; };
 
 /** 한 주 달력. 오늘까지는 모두 누를 수 있고, 브리핑이 없는 날은 흐리게 보인다 */
@@ -160,19 +168,21 @@ async function dayView(asked) {
   const line = !day ? "" : day.error ? "요약하지 못해 링크만 모았습니다" : !day.items.length ? "새로 소개할 소식이 없습니다"
     : `${day.merged ? "주말까지 " : ""}${day.items.length}건 중 ${picks ? `도입 추천 ${picks}건` : "도입 추천은 없습니다"}`;
   const top = el("header", { class: `top d${w}` }, el("div", { class: "wrap" },
-    el("div", { class: "line" }, el("h1", { "aria-label": `${short(date)} ${DAYS[w]}요일` }, `${+date.slice(5, 7)}월`), line && el("p", {}, line)),
+    el("div", { class: "line" }, el("h1", { "aria-label": `${short(date)} ${DAYS[w]}요일` }, `${+date.slice(5, 7)}월`), line && el("p", {}, line), gear()),
     strip(date, dates, (d) => `/?d=${d}`)));
   const prev = dates.find((d) => d < date), failed = Object.keys(day?.failed ?? {});
   if (!day) {
     const near = prev ?? dates.at(-1);
     return { top, body: [el("p", { class: "empty" }, date === me.today ? "아직 정리 전입니다. 매일 오전 9시에 정리합니다. " : `${short(date)}에는 정리한 브리핑이 없습니다. `,
-      near && el("a", { href: `/?d=${near}` }, `${short(near)} 브리핑 보기`))] };
+      near && el("a", { href: `/?d=${near}` }, `${short(near)} 브리핑 보기`)),
+    date > addDays(me.today, -30) && fetcher(date)] };
   }
   return { top, body: [
     day.error && warn("모든 모델이 요약에 실패했습니다. ", day.error),
+    !day.ok && date > addDays(me.today, -30) && fetcher(date, "다시 정리하기"),
     failed.length > 0 && warn(`가져오지 못한 곳: ${failed.join(", ")}`),
     browser(day.items.map((c) => ({ ...c, day: date })), { raw: day.raw }),
-    day.model && el("p", { class: "foot" }, `${day.model} 모델이 정리했습니다.`, day.note && ` 예비 모델을 쓴 이유: ${day.note}`),
+    day.model && el("p", { class: "foot" }, `${day.model} 모델이 정리했습니다.`, day.note && ` ${day.note}`),
   ] };
 }
 
@@ -186,7 +196,7 @@ async function weekView(asked) {
   const items = days.flatMap((d) => d.items.map((c) => ({ ...c, day: d.date }))).filter((c) => !seen.has(c.url) && seen.add(c.url));
   const bad = days.filter((d) => !d.ok).map((d) => short(d.date)).reverse();
   return {
-    top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, `${short(from)}부터 ${short(to)}`),
+    top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("div", { class: "line" }, el("h1", { class: "small" }, `${short(from)}부터 ${short(to)}`), gear()),
       el("p", { class: "line" }, `${days.length}일 동안 ${items.length}건`), strip(from, dates, (d) => `/?w=${monday(d)}`, false))),
     body: [bad.length > 0 && warn(`정리에 실패한 날: ${bad.join(", ")}`), browser(items, { showDay: true, empty: "이 주에는 소식이 없습니다" })],
   };
@@ -215,6 +225,75 @@ function searchView(q) {
   run();
   if (!q && matchMedia("(pointer: fine)").matches) setTimeout(() => input.focus()); // 휴대폰에서는 자판이 갑자기 뜨지 않게 한다
   return { top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, "검색"), form)), body: [result] };
+}
+
+/** 브리핑이 없는 날을 가져오는 버튼. 끝나면 그날 화면을 연다 */
+function fetcher(date, label = "이 날 브리핑 가져오기") {
+  const status = el("p", { role: "status" });
+  const b = el("button", { type: "button", class: "main", onclick: async () => {
+    b.disabled = true;
+    status.textContent = "요청하는 중…";
+    try {
+      await call("/api/fetch-day", "POST", { date });
+    } catch (e) {
+      status.textContent = e.message;
+      b.disabled = false;
+      return;
+    }
+    status.textContent = `${short(date)} 소식을 모아 정리하는 중… 1~2분 걸립니다. 앱을 닫아도 되고, 끝나면 알림이 옵니다.`;
+    for (let i = 0; i < 30 && b.isConnected; i++) {
+      await new Promise((r) => setTimeout(r, 8000));
+      const { days: [day] } = await call(`/api/days?from=${date}&to=${date}`).catch(() => ({ days: [] }));
+      if (day?.ok && b.isConnected) return go(`${location.origin}/?d=${date}`);
+    }
+    status.textContent = "아직 끝나지 않았습니다. 잠시 뒤 이 날짜를 다시 열어 보세요.";
+    b.disabled = false;
+  } }, label);
+  return el("div", { class: "ask" }, b, status);
+}
+
+/** 켜고 끄는 줄 */
+function toggle(name, help, on, work) {
+  const id = `sw-${name.length}-${help.length}`, status = el("p", { class: "help", role: "alert" });
+  const b = el("button", { type: "button", role: "switch", class: "switch", "aria-checked": String(on), "aria-labelledby": id, onclick: async () => {
+    const next = b.getAttribute("aria-checked") !== "true";
+    b.disabled = true;
+    status.textContent = "";
+    try {
+      await work(next);
+      b.setAttribute("aria-checked", String(next));
+    } catch (e) {
+      status.textContent = e.message;
+    }
+    b.disabled = false;
+  } });
+  return el("div", { class: "set" }, el("div", { class: "text" }, el("h2", { id }, name), el("p", { class: "help" }, help), status), b);
+}
+
+async function settingsView() {
+  paint("#16181d");
+  document.title = "설정 - AI 브리핑";
+  const { dates, bad } = await call(`/api/days?from=${me.today}&to=${me.today}`);
+  const missing = Array.from({ length: 30 }, (_, i) => addDays(me.today, -i)).filter((d) => !dates.includes(d) || bad.includes(d));
+  const select = el("select", { "aria-label": "가져올 날짜" }, missing.map((d) =>
+    el("option", { value: d }, `${short(d)} ${DAYS[weekday(d)]}요일${d === me.today ? " (오늘)" : ""}${bad.includes(d) ? " - 실패한 날" : ""}`)));
+  const slot = el("div");
+  const place = () => slot.replaceChildren(fetcher(select.value, "가져오기"));
+  select.addEventListener("change", place);
+  if (missing.length) place();
+  const push = pushable() && Notification.permission === "granted" && !localStorage.getItem("no-push") && !!(await subscription());
+  return {
+    top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, "설정"))),
+    body: [
+      pushable() ? toggle("이 기기 알림", "브리핑이 준비되거나 실패하면 알려 줍니다.", push, (on) => (on ? turnOn() : turnOff()))
+        : el("div", { class: "set" }, el("div", { class: "text" }, el("h2", {}, "이 기기 알림"), el("p", { class: "help" }, "이 브라우저에서는 알림을 받을 수 없습니다."))),
+      toggle("매일 아침 수집", "끄면 다시 켤 때까지 새 브리핑을 만들지 않습니다. 지난 브리핑은 그대로 볼 수 있습니다.", !me.paused,
+        (on) => call("/api/pause", "POST", { paused: !on })),
+      el("section", { class: "set tall" }, el("h2", {}, "놓친 날 가져오기"),
+        el("p", { class: "help" }, "최근 30일 가운데 브리핑이 없는 날을 고르세요. 그날의 출시 소식, 뉴스, 논문으로 만들고 GitHub 인기 순위는 빠집니다."),
+        missing.length ? [select, slot] : el("p", {}, "빠진 날이 없습니다.")),
+    ],
+  };
 }
 
 // ---------- 알림 ----------
@@ -277,17 +356,19 @@ const button = (label, work, cls) => {
   return b;
 };
 
-/** 위쪽 안내와 아래쪽 알림 설정 */
+/** 위쪽 안내 */
 async function notices() {
   const top = me.expiring.map((t) => warn(t.days > 0 ? `${t.name}이 ${t.days}일 뒤(${t.date}) 만료됩니다. 새로 등록해 주세요.` : `${t.name}이 만료되었습니다. 새로 등록해 주세요.`));
-  if (!pushable()) return { top, foot: "" };
+  if (me.paused) {
+    top.push(el("div", { class: "note" }, "아침 수집을 멈춰 두었습니다.",
+      el("div", { class: "row" }, button("다시 시작", () => call("/api/pause", "POST", { paused: false }), "main"))));
+  }
+  if (!pushable()) return top;
   await keepAlive();
-  const on = Notification.permission === "granted" && (await subscription());
-  if (on) return { top, foot: el("p", { class: "foot" }, "이 기기에서 알림을 받습니다. ", button("끄기", turnOff)) };
-  if (localStorage.getItem("no-push")) return { top, foot: el("p", { class: "foot" }, "이 기기에서는 알림을 받지 않습니다. ", button("켜기", turnOn)) };
+  if (localStorage.getItem("no-push") || (Notification.permission === "granted" && (await subscription()))) return top;
   top.push(el("div", { class: "note" }, "이 기기의 알림이 꺼져 있습니다.",
     el("div", { class: "row" }, button("알림 켜기", turnOn, "main"), button("받지 않기", turnOff))));
-  return { top, foot: "" };
+  return top;
 }
 
 // ---------- 시작 ----------
@@ -297,7 +378,7 @@ let turn = 0;
 async function show() {
   const mine = ++turn;
   const p = new URLSearchParams(location.search);
-  const view = p.has("q") ? "search" : p.has("w") ? "week" : "today";
+  const view = p.has("s") ? "settings" : p.has("q") ? "search" : p.has("w") ? "week" : "today";
   for (const a of $("bar").children) {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -307,7 +388,7 @@ async function show() {
   try {
     me = await call("/api/me");
     const pick = (k) => (isDate(p.get(k)) ? p.get(k) : null);
-    page = view === "search" ? searchView(p.get("q")) : view === "week" ? await weekView(pick("w")) : await dayView(pick("d"));
+    page = view === "settings" ? await settingsView() : view === "search" ? searchView(p.get("q")) : view === "week" ? await weekView(pick("w")) : await dayView(pick("d"));
   } catch (e) {
     if (e.status === 401) {
       $("app").hidden = true;
@@ -320,15 +401,13 @@ async function show() {
   if (mine !== turn) return;
   $("login").hidden = true;
   $("app").hidden = false;
-  const box = el("div", { class: "wrap" }, ...page.body);
+  const box = el("div", { class: "wrap" }, ...page.body.filter(Boolean));
   $("view").replaceChildren(page.top, box);
   $("view").removeAttribute("aria-busy");
-  if (view === "search" || !page.top) return;
+  if (view === "search" || view === "settings" || !page.top) return;
   // 알림 상태 확인은 느릴 수 있어 내용을 먼저 보여준 뒤에 한다
-  const extra = await notices().catch(() => null);
-  if (mine !== turn || !extra) return;
-  box.prepend(...extra.top);
-  box.append(extra.foot);
+  const extra = await notices().catch(() => []);
+  if (mine === turn) box.prepend(...extra);
 }
 
 function go(href) {

@@ -1,6 +1,6 @@
 import { checkKey, hasSession, sameSecret, sessionCookie } from "./auth.js";
 import { message, publicKey, send } from "./push.js";
-import { DATE, kstDate, loadDays, loadState, saveDay, search } from "./store.js";
+import { DATE, isPaused, kstDate, loadDays, loadState, saveDay, search, setPaused, whyNot } from "./store.js";
 import { dispatch, watch } from "./watch.js";
 
 const json = (data, status = 200, headers = {}) =>
@@ -106,7 +106,7 @@ async function api(request, env, url) {
   switch (route) {
     case "GET /api/me":
       // 열 때마다 기간을 늘려 계속 쓰는 기기는 로그아웃되지 않게 한다
-      return json({ vapid: publicKey(vapidKey(env)), today: kstDate(), expiring: expiring(env) }, 200, { "set-cookie": await sessionCookie(env) });
+      return json({ vapid: publicKey(vapidKey(env)), today: kstDate(), paused: await isPaused(env.DB), expiring: expiring(env) }, 200, { "set-cookie": await sessionCookie(env) });
     case "GET /api/days": {
       const from = url.searchParams.get("from"), to = url.searchParams.get("to");
       if (!DATE.test(from) || !DATE.test(to)) return json({ error: "날짜가 올바르지 않습니다" }, 400);
@@ -115,6 +115,24 @@ async function api(request, env, url) {
     case "GET /api/search": {
       const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
       return json({ items: q ? await search(env.DB, q) : [] });
+    }
+    case "POST /api/pause":
+      if (typeof body.paused !== "boolean") return json({ error: "잘못된 형식" }, 400);
+      await setPaused(env.DB, body.paused);
+      return json({ ok: true });
+    case "POST /api/fetch-day": {
+      const { date } = body;
+      if (!DATE.test(date)) return json({ error: "날짜가 올바르지 않습니다" }, 400);
+      const why = await whyNot(env.DB, date);
+      if (why) return json({ error: why }, 409);
+      try {
+        // 오늘이 실패로 남아 있으면 덮어쓴다
+        await dispatch(env, date === kstDate() ? { force: "true" } : { date });
+      } catch (e) {
+        return json({ error: e.message }, 502);
+      }
+      await env.DB.prepare("INSERT OR REPLACE INTO requests (date, at) VALUES (?, ?)").bind(date, Date.now()).run();
+      return json({ ok: true });
     }
     case "POST /api/subs": {
       const { endpoint, keys } = body;

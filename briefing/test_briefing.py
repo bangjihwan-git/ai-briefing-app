@@ -81,6 +81,48 @@ class Rules(unittest.TestCase):
         self.assertNotIn("a@b.com", b.hide(RuntimeError("user a@b.com limit")))
 
 
+class PastDay(unittest.TestCase):
+    """놓친 날을 나중에 만들 때"""
+    DAY = dt.date.today() - dt.timedelta(3)
+
+    @staticmethod
+    def release(d, tag, pre):
+        return {"published_at": f"{d}T00:00:00Z", "tag_name": tag, "html_url": "u", "body": "- 새 기능", "isPrerelease": pre, "isDraft": False}
+
+    @staticmethod
+    def page(rows, more=False):
+        return {"data": {"repository": {"releases": {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": rows}}}}
+
+    def test_ranking_sources_are_skipped(self):
+        with mock.patch.object(b, "fetch", side_effect=AssertionError), mock.patch.object(b, "gh", side_effect=AssertionError):
+            for f in (b.src_trending, b.src_popular, b.src_multi):
+                self.assertEqual(f(self.DAY, self.DAY), [])
+
+    def test_later_release_is_excluded(self):
+        r = lambda d: self.release(d, "v1", False)
+        with mock.patch.object(b, "gh", return_value=self.page([r(self.DAY + dt.timedelta(1)), r(self.DAY), r(self.DAY - dt.timedelta(5))])):
+            self.assertEqual([c["date"] for c in b.src_claude_code(self.DAY - dt.timedelta(1), self.DAY)], [str(self.DAY)])
+
+    def test_finds_old_release_behind_prereleases(self):
+        r, later = self.release, self.DAY + dt.timedelta(1)
+        pages = [self.page([r(later, "rust-v3-alpha", True), r(later, "rust-v3", False)], more=True),
+                 self.page([r(self.DAY, "rust-v2-alpha", True), r(self.DAY, "rust-v2", False)])]
+        with mock.patch.object(b, "gh", side_effect=pages):
+            self.assertEqual([c["title"] for c in b.src_codex(self.DAY, self.DAY)], ["Codex 2"])
+
+    def test_build(self):
+        state = {"history": [], "days": [saved(str(self.DAY - dt.timedelta(1)), False, 9)]}
+        groups = [[cand(1)]] + [[] for _ in b.SOURCES[1:]]
+        with mock.patch.object(b, "collect", return_value=(groups, {})) as collect, mock.patch.object(b, "log"), \
+                mock.patch.object(b, "judge", side_effect=lambda p, check, t: (check([res(0)]), "m", None, None)):
+            out = b.build(state, self.DAY)
+        self.assertEqual(collect.call_args[0][:2], (self.DAY - dt.timedelta(1), self.DAY))
+        self.assertEqual([c["title"] for c in out["items"]], ["t1"])  # 주말 소식을 섞지 않는다
+        self.assertTrue(out["again"])
+        self.assertIn(f"{self.DAY.day}일 1건", out["message"])
+        self.assertIn("나중에", out["note"])
+
+
 class Fallback(unittest.TestCase):
     def run_judge(self, claude, free, left=600):
         """free: {모델 순서: (지연, 결과 또는 오류)}"""

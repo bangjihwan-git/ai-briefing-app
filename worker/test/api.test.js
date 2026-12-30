@@ -171,6 +171,56 @@ test("감시: GitHub 토큰이 만료되면 계속 재시도하고 한 번 알�
   assert.match(env.DB.raw.prepare("SELECT error FROM runs").get().error, /401/);
 });
 
+test("멈추면 실행도 실패 알림도 없고, 다시 켜면 돈다", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  phone(env);
+  const calls = mockFetch(t, () => new Response(null, { status: 204 }));
+  const at = (m) => worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 31, 0, m) }, env);
+  assert.equal((await call(env, "POST", "/api/pause", { paused: "x" }, user)).status, 400);
+  assert.equal((await call(env, "POST", "/api/pause", { paused: true })).status, 401);
+  await call(env, "POST", "/api/pause", { paused: true }, user);
+  assert.equal((await call(env, "GET", "/api/me", null, user)).data.paused, true);
+  assert.equal((await call(env, "GET", "/api/state?date=2026-12-31", null, bearer)).data.paused, true);
+  await at(0); await at(30);
+  assert.equal(calls.length, 0);
+  await call(env, "POST", "/api/pause", { paused: false }, user);
+  await at(35);
+  assert.equal(calls[0].url.includes("github"), true);
+});
+
+test("놓친 날 가져오기: 가능한 날만, 한 번만", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  const ago = (n) => new Date(Date.now() + 9 * 3600e3 - n * 86400e3).toISOString().slice(0, 10);
+  let status = 204;
+  const calls = mockFetch(t, () => new Response(null, { status }));
+  const ask = async (date) => (await call(env, "POST", "/api/fetch-day", { date }, user)).status;
+  await call(env, "POST", "/api/ingest", day(ago(3), [item("a")]), bearer);
+  await call(env, "POST", "/api/ingest", day(ago(4), [], { ok: false }), bearer);
+  assert.deepEqual([await ask(ago(3)), await ask(ago(-1)), await ask(ago(30)), await ask("x")], [409, 409, 409, 400]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual([await ask(ago(2)), await ask(ago(2)), await ask(ago(4)), await ask(ago(0))], [200, 409, 200, 200]);
+  assert.deepEqual(calls.map((c) => JSON.parse(c.init.body).inputs), [{ date: ago(2) }, { date: ago(4) }, { force: "true" }]);
+  status = 401;
+  assert.equal(await ask(ago(5)), 502);
+  status = 204;
+  assert.equal(await ask(ago(5)), 200); // 요청이 실패하면 바로 다시 누를 수 있다
+  // 실패했던 지난 날은 다시 만들 수 있고, 뒤에 소개한 소식도 이력으로 준다
+  const s = (await call(env, "GET", `/api/state?date=${ago(4)}`, null, bearer)).data;
+  assert.equal(s.done, false);
+  assert.equal(s.history.length, 1);
+});
+
+test("다시 만든 날은 알림을 다시 보낸다", async (t) => {
+  const env = makeEnv();
+  phone(env);
+  const calls = mockFetch(t, () => new Response(null, { status: 201 }));
+  for (const again of [false, false, true]) {
+    await call(env, "POST", "/api/ingest", day("2026-12-20", [], { again }), bearer);
+    await call(env, "POST", "/api/notify", { date: "2026-12-20" }, bearer);
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("만료 안내는 30일 전부터", () => {
   const env = { EXPIRES: '{"A":"2027-12-30"}' };
   assert.equal(expiring(env, Date.parse("2027-11-29")).length, 0);

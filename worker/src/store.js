@@ -15,9 +15,11 @@ export async function saveDay(db, p) {
   await db.batch([
     s(`INSERT INTO days (date, ok, merged, notified, model, note, error, failed, raw, message) VALUES (?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(date) DO UPDATE SET ok=excluded.ok, merged=excluded.merged, notified=excluded.notified, model=excluded.model,
-       note=excluded.note, error=excluded.error, failed=excluded.failed, raw=excluded.raw, message=excluded.message`,
+       note=excluded.note, error=excluded.error, failed=excluded.failed, raw=excluded.raw, message=excluded.message,
+       pushed_at=CASE WHEN ? THEN NULL ELSE pushed_at END`,
       p.date, +p.ok, +p.merged, +p.notified, p.model ?? null, p.note ?? null, p.error ?? null,
-      JSON.stringify(p.failed), JSON.stringify(p.raw), p.message ?? null),
+      JSON.stringify(p.failed), JSON.stringify(p.raw), p.message ?? null, +!!p.again),
+    s("DELETE FROM requests WHERE date = ?", p.date),
     s("DELETE FROM items WHERE date = ?", p.date),
     s("DELETE FROM history WHERE date = ?", p.date),
     ...p.items.map(({ desc = "", ...c }, i) => s(
@@ -32,13 +34,17 @@ export async function saveDay(db, p) {
 /** 수집기가 시작할 때 읽는 것: 소개 이력과 최근 7일 결과 */
 export async function loadState(db, date) {
   const [history, days, items, today] = await db.batch([
-    db.prepare("SELECT url, date, stars FROM history WHERE date >= ? AND date < ? ORDER BY date").bind(addDays(date, -HISTORY_DAYS), date),
+    // 지난 날을 다시 만들 때는 그 뒤에 소개한 소식도 겹치지 않게 모두 준다
+    db.prepare("SELECT url, date, stars FROM history WHERE date >= ? AND date <> ? ORDER BY date").bind(addDays(date, -HISTORY_DAYS), date),
     db.prepare("SELECT date, notified FROM days WHERE ok = 1 AND date >= ? AND date < ? ORDER BY date").bind(addDays(date, -7), date),
     db.prepare("SELECT date, body, source FROM items WHERE date >= ? AND date < ? ORDER BY date, pos").bind(addDays(date, -7), date),
-    db.prepare("SELECT date FROM days WHERE date = ?").bind(date),
+    db.prepare("SELECT ok FROM days WHERE date = ?").bind(date),
   ]);
+  const past = date < kstDate();
   return {
-    done: today.results.length > 0,
+    paused: await isPaused(db),
+    // 지난 날은 실패했던 결과를 새로 만들 수 있다
+    done: today.results.some((d) => d.ok || !past),
     history: history.results,
     days: days.results.map((d) => ({
       date: d.date, notified: !!d.notified,
@@ -51,12 +57,29 @@ export async function loadDays(db, from, to) {
   const [days, items, dates] = await db.batch([
     db.prepare("SELECT * FROM days WHERE date BETWEEN ? AND ? ORDER BY date DESC").bind(from, to),
     db.prepare("SELECT date, body FROM items WHERE date BETWEEN ? AND ? ORDER BY date DESC, pos").bind(from, to),
-    db.prepare("SELECT date FROM days ORDER BY date DESC"),
+    db.prepare("SELECT date, ok FROM days ORDER BY date DESC"),
   ]);
   return {
     dates: dates.results.map((d) => d.date),
+    bad: dates.results.filter((d) => !d.ok).map((d) => d.date),
     days: days.results.map((d) => dayOut(d, items.results.filter((i) => i.date === d.date).map((i) => JSON.parse(i.body)))),
   };
+}
+
+export async function isPaused(db) {
+  return (await db.prepare("SELECT value FROM settings WHERE name = 'paused'").first())?.value === "1";
+}
+
+export const setPaused = (db, on) =>
+  db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('paused', ?)").bind(on ? "1" : "0").run();
+
+/** 이 날짜를 지금 가져올 수 없는 이유. 가져올 수 있으면 null */
+export async function whyNot(db, date, now = Date.now()) {
+  const today = kstDate(now);
+  if (date > today || date < addDays(today, -KEEP_DAYS + 1)) return "최근 30일 안의 날짜만 가져올 수 있습니다";
+  if ((await db.prepare("SELECT ok FROM days WHERE date = ?").bind(date).first())?.ok) return "이미 브리핑이 있는 날입니다";
+  const asked = await db.prepare("SELECT at FROM requests WHERE date = ?").bind(date).first();
+  return asked && now - asked.at < 5 * 60e3 ? "이미 가져오는 중입니다. 1~2분 뒤 다시 확인해 주세요" : null;
 }
 
 export async function search(db, q) {

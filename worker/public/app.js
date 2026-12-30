@@ -62,9 +62,9 @@ function badges(c, day) {
 const chip = (day) => el("span", { class: `chip d${weekday(day)}`, title: short(day) }, DAYS[weekday(day)]);
 
 /** 제목과 이유만 보이고, 누르면 요약과 출처가 열린다 */
-function row(c, { open = false, showDay = false, tag = false } = {}) {
+function row(c, { showDay = false, tag = false } = {}) {
   const r = c.result, host = URL.canParse(c.url) ? new URL(c.url).host.replace(/^www\./, "") : "";
-  return el("details", { class: "item", open },
+  return el("details", { class: "item" },
     el("summary", {},
       showDay && chip(c.day),
       el("span", { class: "text" },
@@ -102,11 +102,11 @@ function browser(items, { raw = [], showDay = false, empty = "새로 소개할 �
     const opt = { showDay, tag: tab === "all" };
     const groups = links.length ? [el("ul", { class: "raw" }, links.map((c) => el("li", {}, out(c.url, c.title))))]
       : tab === "all" ? [
-        group("도입 추천", by("도입 추천", false), { ...opt, open: !showDay }),
+        group("도입 추천", by("도입 추천", false), opt),
         group("지켜보기", by("지켜보기", false), opt),
         group("논문", mine.filter((c) => c.field === "paper"), opt),
         group("넘기기", by("넘기기", false), opt, true)]
-        : VERDICTS.map((v, i) => group(v, by(v), { ...opt, open: i === 0 && !showDay }, i === 2));
+        : VERDICTS.map((v, i) => group(v, by(v), opt, i === 2));
     const had = document.activeElement?.closest?.(".tabs");
     box.replaceChildren(
       el("div", { class: "tabs", role: "group", "aria-label": "분야" }, Object.entries({ all: "전체", ...FIELDS }).map(([f, name]) =>

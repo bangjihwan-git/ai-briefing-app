@@ -1,8 +1,12 @@
 """AI 브리핑 수집기 (GitHub Actions에서 실행)
 
-사용법: briefing.py [--save 파일]               수집만 하고 출처별 건수를 출력. 실패한 출처가 있으면 종료 코드 1
-        briefing.py --judge 파일 [--model 이름]  저장한 후보로 판단을 시험
-시간대는 TZ=Asia/Seoul이어야 한다. GitHub 조회는 gh 명령(GH_TOKEN)을 쓴다.
+사용법: briefing.py                 수집·판단해 앱에 저장하고 알림을 보낸다. 오늘 결과가 있으면 바로 끝난다
+        briefing.py --force         오늘 결과가 있어도 다시 만든다
+        briefing.py --dry-run       저장하지 않고 화면에 출력한다
+        briefing.py --save 파일     수집만 하고 후보를 저장한다
+        briefing.py --judge 파일 [--model 이름]   저장한 후보로 판단만 시험한다
+환경 변수: TZ=Asia/Seoul, GH_TOKEN, APP_URL, INGEST_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, OPENROUTER_API_KEY
+로그가 공개되므로 키, 앱 주소, 이메일을 출력하지 않는다.
 """
 import argparse
 import base64
@@ -11,10 +15,12 @@ import email.utils
 import html
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -27,6 +33,8 @@ VERDICTS = ["도입 추천", "지켜보기", "넘기기"]
 WINDOW_DAYS = 7
 MAX_DAILY, MAX_MERGED, MAX_PAPER, MAX_SKIP = 15, 20, 3, 3
 CLAUDE = "claude-sonnet"
+FREE_MODELS = ["z-ai/glm-5.3:free", "particle-ai/particle-1:free", "nvidia/nemotron-3.5-super-vl:free"]
+MODEL_LIMIT, TOTAL_LIMIT = 240, 600  # 초. 모델 한 번, 시작부터 판단이 끝날 때까지
 RETRY_WAITS = (5, 30)
 TOPIC = re.compile(r"claude|anthropic|codex|openai|gemini|\bgpt|\bagents?\b|agentic|\bmcp\b|\bllm", re.I)
 
@@ -335,7 +343,7 @@ def make_prompt(cands, merged):
 
 def ask_claude(prompt, limit):
     """구독으로 실행한다. (항목, 실제 모델 이름)"""
-    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENROUTER_API_KEY", "GH_TOKEN")}
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENROUTER_API_KEY", "GH_TOKEN", "INGEST_TOKEN")}
     with tempfile.TemporaryDirectory() as cwd:
         p = subprocess.run(
             ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
@@ -351,7 +359,7 @@ def ask_claude(prompt, limit):
 
 
 def ask_openrouter(model, prompt, limit):
-    if not (model.endswith(":free") or model == "openrouter/free"):
+    if not model.endswith(":free"):
         raise ValueError(f"무료 모델이 아님: {model}")
     schema = json.loads(json.dumps(SCHEMA))
     for o in (schema, schema["properties"]["items"]["items"]):
@@ -392,6 +400,71 @@ def valid_items(d):
     return good
 
 
+def hide(e):
+    """공개 로그와 화면에 남길 오류. 이메일은 가린다"""
+    text = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
+    return re.sub(r"\S+@\S+", "(메일)", text)[:200]
+
+
+def ask_free(prompt, limit, check):
+    """무료 모델을 동시에 부르고, 순서가 앞선 모델의 쓸 수 있는 결과를 고른다"""
+    done, q, end = {}, queue.Queue(), time.time() + limit
+
+    def work(model):
+        try:
+            items, used = ask_openrouter(model, prompt, limit)
+            chosen = check(items)
+            q.put((model, (chosen, used) if chosen else None, "쓸 수 있는 항목이 없음"))
+        except Exception as e:
+            q.put((model, None, hide(e)))
+
+    for m in FREE_MODELS:
+        threading.Thread(target=work, args=(m,), daemon=True).start()
+    while len(done) < len(FREE_MODELS):
+        try:
+            model, res, err = q.get(timeout=max(0.1, end - time.time()))
+        except queue.Empty:
+            break
+        done[model] = res
+        log(f"{model}: " + (f"{len(res[0])}건" if res else err))
+        for m in FREE_MODELS:
+            if m not in done:
+                break  # 앞선 모델을 더 기다린다
+            if done[m]:
+                return done[m]
+    for m in FREE_MODELS:
+        if done.get(m):
+            return done[m]
+    raise RuntimeError("무료 모델 모두 실패")
+
+
+def judge(prompt, check, started):
+    """(고른 항목, 모델, 예비로 넘어간 이유, 모두 실패한 이유)"""
+    left = lambda: min(MODEL_LIMIT, TOTAL_LIMIT - (time.time() - started))
+    why = ""
+    for attempt in (1, 2):
+        t = time.time()
+        try:
+            items, model = ask_claude(prompt, left())
+            if chosen := check(items):
+                log(f"{model}: {len(chosen)}건, {time.time() - t:.0f}초")
+                return chosen, model, None, None
+            why = "쓸 수 있는 항목이 없음"
+        except subprocess.TimeoutExpired:
+            why = "시간 초과"
+        except Exception as e:
+            why = hide(e)
+        log(f"Claude 실패 ({attempt}/2): {why}")
+        if time.time() - t > 60:
+            break
+        time.sleep(5)
+    try:
+        chosen, model = ask_free(prompt, left(), check)
+        return chosen, model, f"Claude 실패: {why}", None
+    except Exception as e:
+        return [], None, None, f"Claude: {why} / {hide(e)}"
+
+
 def check_results(results, cands, today, limit):
     """모르는 id·중복을 버리고 상한과 추천 조건을 적용한다"""
     by_id, out, papers, skips = {c["id"]: c for c in cands}, [], 0, 0
@@ -418,7 +491,85 @@ def check_results(results, cands, today, limit):
     return out[:limit]
 
 
+# ---------- 앱 ----------
+
+def api(path, body=None):
+    req = urllib.request.Request(os.environ["APP_URL"].rstrip("/") + path, body and json.dumps(body, ensure_ascii=False).encode(), {
+        "Authorization": "Bearer " + os.environ["INGEST_TOKEN"], "Content-Type": "application/json",
+        "User-Agent": "ai-briefing-collector/1.0"})
+    for wait in (5, 20, None):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except Exception as e:
+            detail = f" {e.read().decode('utf-8', 'replace')[:200]}" if isinstance(e, urllib.error.HTTPError) else ""
+            log(f"앱 요청 실패 [{path.split('?')[0]}] {type(e).__name__} {getattr(e, 'code', '')}{detail}")
+            if wait is None:
+                raise RuntimeError("앱에 연결하지 못함") from None
+            time.sleep(wait)
+
+
 # ---------- 실행 ----------
+
+def carry_over(days, today):
+    """아직 알리지 않은 주말 소식 (월요일에 실패했으면 다음 평일에 합친다)"""
+    if today.weekday() >= 5:
+        return []
+    told = max((d["date"] for d in days if d["notified"]), default="")
+    return [{**{k: v for k, v in c.items() if k not in ("result", "id", "installed")}, "earlier": c["result"]}
+            for d in days if d["date"] > told for c in d["items"]]
+
+
+def compose(chosen, failed, error, merged, weekend):
+    """알림 내용. 알리지 않는 날은 None"""
+    if len(failed) == len(SOURCES):
+        return "브리핑 실패: 수집하지 못함"
+    if error:
+        return "브리핑 실패: 요약 없이 링크만 저장함"
+    if weekend:
+        return None
+    rec = sum(c["result"]["verdict"] == "도입 추천" for c in chosen)
+    text = f"{len(chosen)}건 · 도입 추천 {rec}" if chosen else "새로 소개할 소식 없음"
+    return text + (" · 주말 소식 포함" if merged else "") + (f" / 수집 실패: {', '.join(failed)}" if failed else "")
+
+
+def build(state, today, broken=None):
+    """하루치 브리핑을 만들어 앱에 보낼 모양으로 돌려준다"""
+    started, days = time.time(), state["days"]
+    carried, weekend = carry_over(days, today), today.weekday() >= 5
+    # 날짜 경계의 글을 놓치지 않게 마지막 성공 하루 전부터 본다 (중복은 이력으로 거른다)
+    since = today - dt.timedelta(WINDOW_DAYS)
+    if days:
+        since = max(since, dt.date.fromisoformat(days[-1]["date"]) - dt.timedelta(1))
+    log(f"시작: {today}, 수집 기간 {since}부터, 주말 소식 {len(carried)}건")
+    groups, failed = collect(since, today, broken)
+    for s, g in zip(SOURCES, groups):
+        print(f"{'실패' if s[0] in failed else '정상'}  {len(g):>3}건  {s[0]}")
+    cands = select(groups, state["history"], carried)
+    repos = [c for c in cands if c.get("repo")]
+    with ThreadPoolExecutor(6) as pool:
+        got = sum(pool.map(add_readme, repos))
+    log(f"후보 {len(cands)}건, README {got}/{len(repos)}")
+    if len(repos) - got > len(repos) / 2:
+        failed.setdefault("GitHub 인기 저장소", f"README를 {got}/{len(repos)}건만 읽음")
+    cands = carried + cands
+    have = {x.lower() for x in json.loads((Path(__file__).parent / "installed.json").read_text())}
+    for i, c in enumerate(cands):
+        c["id"] = f"{c['field']}{i}"
+        if c.get("repo", "").lower() in have:
+            c["installed"] = True
+    merged = bool(carried)
+    check = lambda items: check_results(items, cands, today, MAX_MERGED if merged else MAX_DAILY)
+    chosen, model, note, error = judge(make_prompt(cands, merged), check, started) if cands else ([], None, None, None)
+    raw = [{k: c[k] for k in ("field", "title", "url")} for f in ("eco", "agent", "paper")
+           for c in [c for c in cands if c["field"] == f][:10]] if error else []
+    return {
+        "date": str(today), "ok": not error and len(failed) < len(SOURCES), "merged": merged, "notified": not weekend,
+        "model": model, "note": note, "error": error, "failed": failed, "raw": raw, "items": chosen,
+        "history": [{"url": norm(u), "stars": c.get("stars")} for c in chosen for u in c.get("urls") or [c["url"]]],
+        "message": compose(chosen, failed, error, merged, weekend),
+    }
+
 
 def show(name, model, seconds, results, chosen, cands):
     ids = {c["id"] for c in cands}
@@ -431,9 +582,10 @@ def show(name, model, seconds, results, chosen, cands):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--collect-only", action="store_true")
-    p.add_argument("--save", type=Path, help="후보를 파일로 저장")
-    p.add_argument("--judge", type=Path, help="저장한 후보로 판단만 시험")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--save", type=Path)
+    p.add_argument("--judge", type=Path)
     p.add_argument("--model", default=CLAUDE)
     p.add_argument("--break", dest="broken", help="시험용: 실패시킬 출처 이름")
     a = p.parse_args()
@@ -443,22 +595,34 @@ def main():
     if a.judge:
         cands = json.loads(a.judge.read_text())
         prompt, t = make_prompt(cands, False), time.time()
-        results, model = ask_claude(prompt, 240) if a.model == CLAUDE else ask_openrouter(a.model, prompt, 240)
+        ask = ask_claude if a.model == CLAUDE else lambda *x: ask_openrouter(a.model, *x)
+        results, model = ask(prompt, MODEL_LIMIT)
         show(a.model, model, time.time() - t, results, check_results(results, cands, today, MAX_DAILY), cands)
         return
-    groups, failed = collect(today - dt.timedelta(WINDOW_DAYS), today, a.broken)
-    for s, g in zip(SOURCES, groups):
-        print(f"{'실패' if s[0] in failed else '정상'}  {len(g):>3}건  {s[0]}  {failed.get(s[0], '')}")
-    cands = select(groups, [], [])
-    repos = [c for c in cands if c.get("repo")]
-    with ThreadPoolExecutor(6) as pool:
-        got = sum(pool.map(add_readme, repos))
-    log(f"후보 {len(cands)}건, README {got}/{len(repos)}")
-    for i, c in enumerate(cands):
-        c["id"] = f"{c['field']}{i}"
     if a.save:
+        groups, failed = collect(today - dt.timedelta(WINDOW_DAYS), today, a.broken)
+        cands = select(groups, [], [])
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(add_readme, [c for c in cands if c.get("repo")]))
+        for i, c in enumerate(cands):
+            c["id"] = f"{c['field']}{i}"
         a.save.write_text(json.dumps(cands, ensure_ascii=False))
-    sys.exit(1 if failed or got < len(repos) / 2 else 0)
+        log(f"후보 {len(cands)}건 저장, 실패 {list(failed)}")
+        return
+    state = {"done": False, "history": [], "days": []} if a.dry_run else api(f"/api/state?date={today}")
+    if state["done"] and not a.force:
+        log("오늘 브리핑이 이미 있어 끝냄")
+        return
+    out = build(state, today, a.broken)
+    if a.dry_run:
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return
+    api("/api/ingest", out)
+    log(f"저장: {'성공' if out['ok'] else '실패로 표시'}, {len(out['items'])}건, 모델 {out['model']}")
+    r = api("/api/notify", {"date": out["date"]})
+    log("알림:", "보내지 않음" if r.get("skipped") else f"{r.get('sent')}대")
+    if not r.get("skipped") and not r.get("sent"):
+        sys.exit("알림을 받은 기기가 없음")  # 작업을 실패로 끝내 GitHub 메일로 알린다
 
 
 if __name__ == "__main__":

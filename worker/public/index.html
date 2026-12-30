@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#eef2f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141b22" media="(prefers-color-scheme: dark)">
 <title>AI 브리핑</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
@@ -11,22 +13,21 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<main>
-  <h1>AI 브리핑 시험</h1>
-  <p id="opened" hidden></p>
-  <form id="login" hidden>
-    <input type="text" name="username" value="ai-briefing" autocomplete="username" hidden>
-    <label for="key">로그인 키</label>
-    <input id="key" name="key" type="password" autocomplete="current-password" required>
-    <button>로그인</button>
-  </form>
-  <section id="home" hidden>
-    <p>로그인됨</p>
-    <button id="on" type="button">알림 켜기</button>
-    <button id="test" type="button">10초 뒤 시험 알림</button>
-  </section>
-  <p id="status" role="status"></p>
-  <pre id="info"></pre>
-</main>
+<form id="login" hidden>
+  <h1>AI 브리핑</h1>
+  <input type="text" name="username" value="ai-briefing" autocomplete="username" hidden>
+  <label for="key">로그인 키</label>
+  <input id="key" name="key" type="password" autocomplete="current-password" required>
+  <button>로그인</button>
+  <p id="login-error" role="alert"></p>
+</form>
+<div id="app" hidden>
+  <main id="view" tabindex="-1"></main>
+  <nav id="bar" aria-label="화면 이동">
+    <a href="/" data-view="today">오늘</a>
+    <a href="/?w" data-view="week">주간</a>
+    <a href="/?q" data-view="search">검색</a>
+  </nav>
+</div>
 </body>
 </html>

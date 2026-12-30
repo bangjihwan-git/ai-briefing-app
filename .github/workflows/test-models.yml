@@ -4,7 +4,7 @@ on:
     inputs:
       models:
         description: 비교할 모델 (JSON 배열)
-        default: '["claude-sonnet", "z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free", "prime-intellect/intellect-4:free"]'
+        default: '["claude-sonnet", "z-ai/glm-5.3:free", "particle-ai/particle-1:free", "nvidia/nemotron-3.5-super-vl:free"]'
 permissions:
   contents: read
 env:

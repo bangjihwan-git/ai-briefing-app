@@ -1,0 +1,11 @@
+[
+  "addyosmani/agent-skills",
+  "antfu/skills",
+  "anthropics/claude-plugins-official",
+  "anthropics/skills",
+  "google/elephant-goldfish-model",
+  "obra/superpowers",
+  "openai/codex-plugin-cc",
+  "vercel-labs/agent-skills",
+  "vuejs-ai/skills"
+]

@@ -10,12 +10,9 @@ const hmacKey = (env) => {
   return crypto.subtle.importKey("raw", utf8(env.LOGIN_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 };
 
-// 두 값의 HMAC을 비교해 길이나 앞글자로 걸린 시간이 달라지지 않게 한다
 export async function checkKey(env, given) {
-  if (typeof given !== "string" || given.length > 200) return false;
-  const key = await hmacKey(env);
-  const want = await crypto.subtle.sign("HMAC", key, utf8("login:" + env.LOGIN_KEY));
-  return crypto.subtle.verify("HMAC", key, want, utf8("login:" + given.trim()));
+  await hmacKey(env); // 키가 없거나 짧으면 오류
+  return typeof given === "string" && sameSecret(env.LOGIN_KEY, given.trim());
 }
 
 export async function sessionCookie(env, now = Date.now()) {
@@ -32,4 +29,11 @@ export async function hasSession(env, request, now = Date.now()) {
   } catch {
     return false;
   }
+}
+
+/** 두 비밀값이 같은지 걸린 시간이 드러나지 않게 비교한다 */
+export async function sameSecret(want, given) {
+  if (!want || want.length < 32 || !given || given.length > 200) return false;
+  const key = await crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  return crypto.subtle.verify("HMAC", key, await crypto.subtle.sign("HMAC", key, utf8(want)), utf8(given));
 }

@@ -184,13 +184,34 @@ function searchView(q) {
 const pushable = () => "PushManager" in window && "serviceWorker" in navigator && "Notification" in window;
 const subscription = async () => pushable() && (await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription());
 
+/** 이 기기를 등록한다. check면 이미 등록된 기기에는 시험 알림을 보내지 않는다 */
+async function register(check) {
+  await navigator.serviceWorker.register("/sw.js");
+  const { pushManager } = await navigator.serviceWorker.ready;
+  const subscribe = () => pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: me.vapid });
+  const sub = await subscribe();
+  try {
+    await call("/api/subs", "POST", { ...sub.toJSON(), check });
+  } catch (e) {
+    if (e.status !== 502) throw e;
+    // 브라우저가 이미 해지된 구독을 돌려준 경우 새로 만든다
+    await sub.unsubscribe();
+    await call("/api/subs", "POST", (await subscribe()).toJSON());
+  }
+}
+
 async function turnOn() {
   if ((await Notification.requestPermission()) !== "granted") throw new Error("휴대폰 설정에서 이 앱의 알림을 허용한 뒤 다시 눌러 주세요");
-  await navigator.serviceWorker.register("/sw.js");
-  const reg = await navigator.serviceWorker.ready;
-  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: me.vapid });
-  await call("/api/subs", "POST", sub.toJSON());
+  await register(false);
   localStorage.removeItem("no-push");
+}
+
+/** 켜 둔 기기의 구독이 끊겼으면 앱을 열 때 되살린다 */
+let checked = false;
+async function keepAlive() {
+  if (checked || Notification.permission !== "granted" || localStorage.getItem("no-push")) return;
+  checked = true;
+  await register(true).catch((e) => console.warn("구독 확인 실패", e));
 }
 
 async function turnOff() {
@@ -220,6 +241,7 @@ const button = (label, work, cls) => {
 async function notices() {
   const top = me.expiring.map((t) => warn(t.days > 0 ? `${t.name}이 ${t.days}일 뒤(${t.date}) 만료됩니다. 새로 등록해 주세요.` : `${t.name}이 만료되었습니다. 새로 등록해 주세요.`));
   if (!pushable()) return { top, foot: "" };
+  await keepAlive();
   const on = Notification.permission === "granted" && (await subscription());
   if (on) return { top, foot: el("p", { class: "foot" }, "이 기기에서 알림을 받습니다. ", button("끄기", turnOff)) };
   if (localStorage.getItem("no-push")) return { top, foot: el("p", { class: "foot" }, "이 기기에서는 알림을 받지 않습니다. ", button("켜기", turnOn)) };

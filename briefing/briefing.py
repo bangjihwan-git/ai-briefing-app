@@ -620,7 +620,7 @@ def main():
     api("/api/ingest", out)
     log(f"저장: {'성공' if out['ok'] else '실패로 표시'}, {len(out['items'])}건, 모델 {out['model']}")
     r = api("/api/notify", {"date": out["date"]})
-    log("알림:", "보내지 않음" if r.get("skipped") else f"{r.get('sent')}대")
+    log("알림:", "보내지 않음" if r.get("skipped") else f"{r.get('sent')}대", *[hide(RuntimeError(e.strip())) for e in r.get("errors", [])])
     if not r.get("skipped") and not r.get("sent"):
         sys.exit("알림을 받은 기기가 없음")  # 작업을 실패로 끝내 GitHub 메일로 알린다
 

@@ -112,6 +112,8 @@ async function api(request, env, url) {
       const { endpoint, keys } = body;
       if (!URL.canParse(endpoint) || !endpoint.startsWith("https://") || typeof keys?.p256dh !== "string"
         || typeof keys?.auth !== "string") return json({ error: "구독 정보가 올바르지 않습니다" }, 400);
+      if (body.check && (await env.DB.prepare("SELECT 1 FROM subs WHERE endpoint = ? AND p256dh = ? AND auth = ?")
+        .bind(endpoint, keys.p256dh, keys.auth).first())) return json({ ok: true });
       await env.DB.prepare("INSERT OR REPLACE INTO subs (endpoint, p256dh, auth) VALUES (?, ?, ?)")
         .bind(endpoint, keys.p256dh, keys.auth).run();
       const r = await pushTo(env, [{ endpoint, ...keys }], "AI 브리핑", "이 기기에서 알림을 받습니다", "/");

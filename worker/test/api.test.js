@@ -124,6 +124,23 @@ test("끊긴 구독은 지운다", async (t) => {
   assert.equal(env.DB.raw.prepare("SELECT count(*) n FROM subs").get().n, 0);
 });
 
+test("구독 확인: 등록된 기기는 조용히, 지워진 기기는 다시 등록", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  let status = 201;
+  const calls = mockFetch(t, () => new Response(null, { status }));
+  const keys = { p256dh: crypto.createECDH("prime256v1").generateKeys("base64url"), auth: crypto.randomBytes(16).toString("base64url") };
+  const post = () => call(env, "POST", "/api/subs", { endpoint: "https://push.test/9", keys, check: true }, user);
+  assert.equal((await post()).status, 200);
+  assert.equal((await post()).status, 200);
+  assert.equal(calls.length, 1);
+  env.DB.raw.exec("DELETE FROM subs");
+  status = 410;
+  assert.equal((await post()).status, 502);
+  assert.equal(env.DB.raw.prepare("SELECT count(*) n FROM subs").get().n, 0);
+  const off = await call(env, "DELETE", "/api/subs", { endpoint: "https://push.test/9" }, user);
+  assert.equal(off.status, 200);
+});
+
 test("감시: 할 일 결정", () => {
   assert.deepEqual(decide(0, null, null), ["dispatch"]);
   assert.deepEqual(decide(5, { attempts: 1 }, null), []);

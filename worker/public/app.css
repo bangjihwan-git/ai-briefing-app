@@ -3,7 +3,8 @@
 .d0{--day:#c4122f}.d1{--day:#2b3478}.d2{--day:#cc3a0c}.d3{--day:#0064bd}.d4{--day:#1c7540}.d5{--day:#f2b705;--on:#14161a}.d6{--day:#85562a}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;scroll-padding:72px 0 calc(84px + env(safe-area-inset-bottom))}
+a,button,summary{touch-action:manipulation;-webkit-tap-highlight-color:rgb(128 128 128/.2)}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Apple SD Gothic Neo",-apple-system,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
 h1,h2,p,ol,ul{margin:0;font-weight:inherit;font-size:inherit}
 a{color:var(--link);text-underline-offset:3px}
@@ -12,6 +13,8 @@ button,summary{cursor:pointer}
 :focus-visible{outline:3px solid var(--link);outline-offset:2px}
 #view:focus{outline:0}
 .wrap{max-width:720px;margin:0 auto;padding:0 20px}
+main{transition:opacity .15s .2s}
+main[aria-busy=true]:has(.top){opacity:.5}
 main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 
 /* 요일 색이 화면 위를 채운다 */
@@ -22,15 +25,14 @@ h1.small{font-size:30px;line-height:1.25;font-weight:800;letter-spacing:-.03em}
 .line{display:flex;align-items:baseline;gap:10px;font-size:15px;font-weight:600}
 .line h1{flex:none;font-size:20px;font-weight:800;letter-spacing:-.02em}
 .small+.line{margin-top:4px}
-.strip{display:grid;grid-template-columns:20px repeat(7,1fr) 20px;margin:10px -12px 0}
+.strip{display:grid;grid-template-columns:30px repeat(7,1fr) 30px;margin:10px -12px 0}
 .strip>*{display:grid;place-items:center;align-content:center;min-height:56px;border-radius:12px;color:inherit;text-decoration:none;font-size:13px;line-height:1.3}
-.strip b{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}
+.strip b{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums}
 .strip .edge{font-size:24px}
-.strip .none{opacity:.6}
-.strip span.none{opacity:.35}
+.strip span.none{opacity:.45}
 .strip .none b{font-weight:400}
 .strip .today b{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
-.strip [aria-current]{opacity:1;background:var(--on,#fff);color:var(--day)}
+.strip [aria-current]{background:var(--on,#fff);color:var(--day)}
 .plain .strip a[class^=d]:not(.none){background:var(--day);color:var(--on,#fff);margin:0 2px}
 .top form{margin:16px 0 8px}
 .top input{width:100%;min-height:50px;padding:8px 16px;border:0;border-radius:12px;background:#fff;color:#14161a;color-scheme:light}
@@ -43,6 +45,7 @@ h1.small{font-size:30px;line-height:1.25;font-weight:800;letter-spacing:-.03em}
 .group{margin-top:20px}
 .group+.group{margin-top:40px}
 .gname{font-size:22px;font-weight:800;letter-spacing:-.03em}
+.gname h2{display:inline}
 .gname b{margin-left:7px;font-weight:400;color:var(--sub);font-variant-numeric:tabular-nums}
 summary{list-style:none}
 summary::-webkit-details-marker{display:none}
@@ -52,7 +55,7 @@ details.group[open]>summary::after{content:"접기"}
 .item:last-child{border-bottom:0}
 .item>summary{display:flex;gap:12px;padding:15px 0}
 .text{flex:1;min-width:0}
-.title{display:block;font-size:17px;line-height:1.42;font-weight:700;letter-spacing:-.015em}
+.title{display:block;font-size:17px;line-height:1.42;font-weight:700;letter-spacing:-.015em;text-wrap:pretty}
 .why{display:block;margin-top:4px;color:var(--sub);font-size:15px;line-height:1.55}
 .item>summary::after{content:"";flex:none;width:9px;height:9px;margin:7px 4px 0 0;border:solid var(--sub);border-width:0 2px 2px 0;transform:rotate(45deg);transition:transform .15s}
 .item[open]>summary::after{transform:translateY(4px) rotate(225deg)}
@@ -63,9 +66,10 @@ details.group[open]>summary::after{content:"접기"}
 .more li+li{margin-top:4px}
 .meta{display:flex;flex-wrap:wrap;gap:0 14px;color:var(--sub);font-size:14px}
 .links{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:15px}
-.links a:first-child{padding:8px 16px;border-radius:10px;background:var(--soft);color:var(--ink);font-weight:700;text-decoration:none}
+.links a{padding:10px 0}
+.links a:first-child{padding:10px 16px;border-radius:10px;background:var(--soft);color:var(--ink);font-weight:700;text-decoration:none}
 .host{color:var(--sub);font-size:14px}
-code{display:inline-block;max-width:100%;line-height:1.45;font:.9em ui-monospace,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:4px}
+code{display:inline-block;max-width:100%;font:.9em/1.45 ui-monospace,Menlo,monospace;background:var(--soft);padding:1px 5px;border-radius:4px}
 
 .empty{padding:28px 0;color:var(--sub)}
 .raw{padding:12px 0 0 20px}
@@ -90,4 +94,12 @@ button:disabled{opacity:.5}
 #login input,#login button{width:100%;min-height:50px;padding:8px 16px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
 #login button{margin-top:12px;background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:700}
 #login-error{margin-top:12px;color:var(--warn)}
+@media (hover:hover){
+  .strip a:not([aria-current]):hover{background:rgb(255 255 255/.18)}
+  .plain .strip a[class^=d]:not(.none):hover{background:var(--day);filter:brightness(1.2)}
+  .tabs button:hover,#bar a:hover{color:var(--ink)}
+  .item>summary:hover .title,.foot button:hover{text-decoration:underline;text-underline-offset:3px}
+  .links a:first-child:hover{background:var(--line)}
+  .note button:hover,#login button:hover{opacity:.85}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

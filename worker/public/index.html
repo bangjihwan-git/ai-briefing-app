@@ -16,12 +16,12 @@
   <h1>AI 브리핑</h1>
   <input type="text" name="username" value="ai-briefing" autocomplete="username" hidden>
   <label for="key">로그인 키</label>
-  <input id="key" name="key" type="password" autocomplete="current-password" required>
+  <input id="key" name="key" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="login-error" required>
   <button>로그인</button>
   <p id="login-error" role="alert"></p>
 </form>
-<div id="app" hidden>
-  <main id="view" tabindex="-1"></main>
+<div id="app">
+  <main id="view" tabindex="-1" aria-busy="true"><p class="wrap empty">불러오는 중…</p></main>
   <nav id="bar" aria-label="화면 이동">
     <a href="/" data-view="today">오늘</a>
     <a href="/?w" data-view="week">주간</a>

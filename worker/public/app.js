@@ -22,7 +22,7 @@ function el(tag, props = {}, ...kids) {
 function rich(s) {
   const parts = String(s ?? "").split("`");
   if (parts.length % 2 === 0) return [parts.join(" ")];
-  return parts.map((p, i) => (i % 2 ? el("code", {}, p) : p));
+  return parts.map((p, i) => (i % 2 ? el("code", { translate: "no" }, p) : p));
 }
 
 const out = (url, ...kids) =>
@@ -77,7 +77,7 @@ function row(c, { open = false, showDay = false, tag = false } = {}) {
           el("p", { class: "meta" }, `원제: ${c.title}`)]
         : el("p", {}, ...rich(r.summary.join(" "))),
       el("p", { class: "meta" }, [tag && FIELDS[c.field], ...badges(c, c.day), c.via && `${c.via}에서 발견`].filter(Boolean).map((t) => el("span", {}, t))),
-      el("p", { class: "links" }, out(c.url, `${c.field === "paper" ? "논문" : "원문"} 보기`), el("span", { class: "host" }, c.repo ? `${host}/${c.repo}` : host),
+      el("p", { class: "links" }, out(c.url, `${c.field === "paper" ? "논문" : "원문"} 보기`), el("span", { class: "host", translate: "no" }, c.repo ? `${host}/${c.repo}` : host),
         showDay && el("a", { href: `/?d=${c.day}` }, `${short(c.day)} 브리핑`))));
 }
 
@@ -85,13 +85,15 @@ function group(name, items, options, folded) {
   if (!items.length) return null;
   const rows = items.map((c) => row(c, options));
   const label = [name, el("b", {}, String(items.length))];
-  return folded ? el("details", { class: "group" }, el("summary", { class: "gname" }, ...label), ...rows)
+  return folded ? el("details", { class: "group" }, el("summary", { class: "gname" }, el("h2", {}, ...label)), ...rows)
     : el("section", { class: "group" }, el("h2", { class: "gname" }, ...label), ...rows);
 }
 
 /** 분야 탭과 판단별 묶음. 항목은 day 값을 가진다 */
 function browser(items, { raw = [], showDay = false, empty = "새로 소개할 소식이 없습니다" } = {}) {
-  let tab = "all";
+  // 고른 탭은 주소에 두어 날짜를 옮기거나 뒤로 가도 유지한다
+  const asked = new URLSearchParams(location.search).get("t");
+  let tab = asked in FIELDS ? asked : "all";
   const box = el("div");
   const draw = () => {
     const inTab = (c) => tab === "all" || c.field === tab;
@@ -108,10 +110,20 @@ function browser(items, { raw = [], showDay = false, empty = "새로 소개할 �
     const had = document.activeElement?.closest?.(".tabs");
     box.replaceChildren(
       el("div", { class: "tabs", role: "group", "aria-label": "분야" }, Object.entries({ all: "전체", ...FIELDS }).map(([f, name]) =>
-        el("button", { type: "button", "aria-pressed": String(f === tab), onclick: () => { tab = f; draw(); } }, name,
+        el("button", { type: "button", "aria-pressed": String(f === tab), onclick: () => pick(f) }, name,
           items.length > 0 && el("b", {}, String(f === "all" ? items.length : items.filter((c) => c.field === f).length))))),
       ...(groups.some(Boolean) ? groups.filter(Boolean) : [el("p", { class: "empty" }, empty)]));
     if (had) box.querySelector(".tabs [aria-pressed=true]").focus();
+  };
+  const pick = (f) => {
+    tab = f;
+    const url = new URL(location.href);
+    if (f === "all") url.searchParams.delete("t");
+    else url.searchParams.set("t", f);
+    history.replaceState(null, "", url);
+    draw();
+    // 목록 중간에서 탭을 바꾸면 새 목록의 처음부터 보여준다
+    if (box.getBoundingClientRect().top < 0) scrollTo(0, box.getBoundingClientRect().top + scrollY);
   };
   draw();
   return box;
@@ -143,6 +155,7 @@ async function dayView(asked) {
   const date = asked || me.today, w = weekday(date);
   const { dates, days: [day] } = await call(`/api/days?from=${date}&to=${date}`);
   paint(COLORS[w]);
+  document.title = `${short(date)} AI 브리핑`;
   const picks = day?.items.filter((c) => c.field !== "paper" && c.result.verdict === "도입 추천").length;
   const line = !day ? "" : day.error ? "요약하지 못해 링크만 모았습니다" : !day.items.length ? "새로 소개할 소식이 없습니다"
     : `${day.merged ? "주말까지 " : ""}${day.items.length}건 중 ${picks ? `도입 추천 ${picks}건` : "도입 추천은 없습니다"}`;
@@ -167,6 +180,7 @@ async function weekView(asked) {
   const from = monday(asked || me.today), to = addDays(from, 6);
   const { dates, days } = await call(`/api/days?from=${from}&to=${to}`);
   paint("#16181d");
+  document.title = "주간 AI 브리핑";
   // 최신 날짜부터 오므로 같은 소식은 처음 것만 남긴다
   const seen = new Set();
   const items = days.flatMap((d) => d.items.map((c) => ({ ...c, day: d.date }))).filter((c) => !seen.has(c.url) && seen.add(c.url));
@@ -180,8 +194,9 @@ async function weekView(asked) {
 
 function searchView(q) {
   paint("#16181d");
+  document.title = "검색 - AI 브리핑";
   const result = el("div", { "aria-live": "polite" });
-  const input = el("input", { type: "search", value: q, placeholder: "도구 이름이나 단어", "aria-label": "검색어", enterkeyhint: "search", autocapitalize: "off" });
+  const input = el("input", { type: "search", value: q, name: "q", placeholder: "예: codex, 음성 모델…", "aria-label": "검색어", autocomplete: "off", spellcheck: "false", enterkeyhint: "search", autocapitalize: "off" });
   let turn = 0, timer;
   const run = async () => {
     const mine = ++turn, word = input.value.trim();
@@ -198,7 +213,7 @@ function searchView(q) {
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 300); });
   const form = el("form", { role: "search", onsubmit: (e) => { e.preventDefault(); clearTimeout(timer); run(); input.blur(); } }, input);
   run();
-  if (!q) setTimeout(() => input.focus());
+  if (!q && matchMedia("(pointer: fine)").matches) setTimeout(() => input.focus()); // 휴대폰에서는 자판이 갑자기 뜨지 않게 한다
   return { top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, "검색"), form)), body: [result] };
 }
 
@@ -254,7 +269,9 @@ const button = (label, work, cls) => {
       await show();
     } catch (e) {
       b.disabled = false;
-      b.closest(".note,.foot").append(el("p", { role: "alert" }, e.message));
+      const box = b.closest(".note,.foot");
+      box.querySelector("[role=alert]")?.remove();
+      box.append(el("p", { role: "alert" }, e.message));
     }
   } }, label);
   return b;
@@ -281,13 +298,16 @@ async function show() {
   const mine = ++turn;
   const p = new URLSearchParams(location.search);
   const view = p.has("q") ? "search" : p.has("w") ? "week" : "today";
-  for (const a of $("bar").children) a.toggleAttribute("aria-current", a.dataset.view === view);
-  let page, extra = { top: [], foot: "" };
+  for (const a of $("bar").children) {
+    if (a.dataset.view === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  $("view").setAttribute("aria-busy", "true");
+  let page;
   try {
     me = await call("/api/me");
     const pick = (k) => (isDate(p.get(k)) ? p.get(k) : null);
     page = view === "search" ? searchView(p.get("q")) : view === "week" ? await weekView(pick("w")) : await dayView(pick("d"));
-    if (view !== "search") extra = await notices();
   } catch (e) {
     if (e.status === 401) {
       $("app").hidden = true;
@@ -300,11 +320,21 @@ async function show() {
   if (mine !== turn) return;
   $("login").hidden = true;
   $("app").hidden = false;
-  $("view").replaceChildren(page.top, el("div", { class: "wrap" }, ...extra.top, ...page.body, extra.foot));
+  const box = el("div", { class: "wrap" }, ...page.body);
+  $("view").replaceChildren(page.top, box);
+  $("view").removeAttribute("aria-busy");
+  if (view === "search" || !page.top) return;
+  // 알림 상태 확인은 느릴 수 있어 내용을 먼저 보여준 뒤에 한다
+  const extra = await notices().catch(() => null);
+  if (mine !== turn || !extra) return;
+  box.prepend(...extra.top);
+  box.append(extra.foot);
 }
 
 function go(href) {
-  history.pushState(null, "", href);
+  const url = new URL(href), tab = new URLSearchParams(location.search).get("t");
+  if (tab && !url.searchParams.has("q")) url.searchParams.set("t", tab);
+  history.pushState(null, "", url);
   scrollTo(0, 0);
   show().then(() => { if (document.activeElement === document.body) $("view").focus({ preventScroll: true }); });
 }
@@ -327,15 +357,18 @@ $("login").addEventListener("submit", async (e) => {
   e.preventDefault();
   const b = e.target.querySelector("button");
   b.disabled = true;
+  b.textContent = "로그인 중…";
   $("login-error").textContent = "";
   try {
     await call("/api/login", "POST", { key: $("key").value });
     $("key").value = "";
     await show();
   } catch (err) {
-    $("login-error").textContent = err.message;
+    $("login-error").textContent = err.status === 401 ? "로그인 키가 맞지 않습니다. 대소문자와 -, _까지 확인해 주세요." : "연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.";
+    $("key").focus();
   }
   b.disabled = false;
+  b.textContent = "로그인";
 });
 
 show();

@@ -10,7 +10,7 @@ on:
         description: 놓친 날짜 (YYYY-MM-DD, 비우면 오늘)
         default: ""
   schedule:
-    - cron: "7 0 * * *"  # 예비 09:07. 평소에는 Worker가 09:00에 요청한다
+    - cron: "7 0 * * *"  # 예비 09:07. 평소에는 Worker가 앱에서 정한 시각에 요청한다
 permissions:
   contents: read
 concurrency:

@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import worker, { expiring } from "../src/index.js";
+import worker, { Timer, expiring } from "../src/index.js";
+import { nextStart } from "../src/timer.js";
 import { decide } from "../src/watch.js";
 
 // D1과 같은 모양으로 SQLite를 감싼다
@@ -21,14 +22,23 @@ function d1() {
 
 const O = "https://app.test";
 const jwk = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
-const makeEnv = () => ({
+const makeEnv = () => {
+  const env = {
   DB: d1(), LOGIN_KEY: "k".repeat(32), INGEST_TOKEN: "i".repeat(32), VAPID_PRIVATE_KEY: JSON.stringify(jwk),
   APP_URL: O, GH_REPO: "a/b", GH_DISPATCH_TOKEN: "t", ASSETS: { fetch: () => new Response("asset") },
-});
+  };
+  env.alarm = null;
+  env.timer = new Timer({ storage: {
+    getAlarm: async () => env.alarm, setAlarm: async (t) => { env.alarm = t; }, deleteAlarm: async () => { env.alarm = null; } } }, env);
+  env.TIMER = { idFromName: (n) => n, get: () => ({ fetch: (u) => env.timer.fetch(new Request(u)) }) };
+  return env;
+};
 const bearer = { authorization: "Bearer " + "i".repeat(32) };
 async function call(env, method, path, body, headers = {}) {
+  const later = [];
   const res = await worker.fetch(new Request(O + path, {
-    method, headers: { origin: O, ...headers }, body: body && JSON.stringify(body) }), env);
+    method, headers: { origin: O, ...headers }, body: body && JSON.stringify(body) }), env, { waitUntil: (p) => later.push(p) });
+  await Promise.all(later);
   return { status: res.status, data: await res.json(), cookie: res.headers.get("set-cookie")?.split(";")[0] };
 }
 const login = async (env) => ({ cookie: (await call(env, "POST", "/api/login", { key: env.LOGIN_KEY })).cookie });
@@ -157,7 +167,7 @@ test("감시: 09시부터 결과가 없을 때의 전체 흐름", async (t) => {
   const env = makeEnv();
   phone(env);
   const calls = mockFetch(t, () => new Response(null, { status: 204 }));
-  for (let m = 0; m < 60; m += 5) await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 31, 0, m) }, env);
+  for (let m = 0; m < 60; m += 5) await env.timer.run(Date.UTC(2026, 11, 31, 0, m));
   assert.deepEqual(calls.map((c) => new URL(c.url).host), ["api.github.com", "api.github.com", "push.test"]);
 });
 
@@ -165,7 +175,7 @@ test("감시: GitHub 토큰이 만료되면 계속 재시도하고 한 번 알�
   const env = makeEnv();
   phone(env);
   const calls = mockFetch(t, (u) => new Response(null, { status: u.includes("github") ? 401 : 201 }));
-  for (let m = 0; m < 60; m += 5) await worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 31, 0, m) }, env);
+  for (let m = 0; m < 60; m += 5) await env.timer.run(Date.UTC(2026, 11, 31, 0, m));
   assert.equal(calls.filter((c) => c.url.includes("push.test")).length, 1);
   assert.equal(calls.filter((c) => c.url.includes("github")).length, 12);
   assert.match(env.DB.raw.prepare("SELECT error FROM runs").get().error, /401/);
@@ -175,7 +185,7 @@ test("멈추면 실행도 실패 알림도 없고, 다시 켜면 돈다", async 
   const env = makeEnv(), user = await login(env);
   phone(env);
   const calls = mockFetch(t, () => new Response(null, { status: 204 }));
-  const at = (m) => worker.scheduled({ scheduledTime: Date.UTC(2026, 11, 31, 0, m) }, env);
+  const at = (m) => env.timer.run(Date.UTC(2026, 11, 31, 0, m));
   assert.equal((await call(env, "POST", "/api/pause", { paused: "x" }, user)).status, 400);
   assert.equal((await call(env, "POST", "/api/pause", { paused: true })).status, 401);
   await call(env, "POST", "/api/pause", { paused: true }, user);
@@ -186,6 +196,93 @@ test("멈추면 실행도 실패 알림도 없고, 다시 켜면 돈다", async 
   await call(env, "POST", "/api/pause", { paused: false }, user);
   await at(35);
   assert.equal(calls[0].url.includes("github"), true);
+});
+
+test("정한 시각부터 한 시간 동안만 움직인다", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  phone(env);
+  const calls = mockFetch(t, () => new Response(null, { status: 204 }));
+  const at = (h, m) => env.timer.run(Date.UTC(2026, 11, 31, h - 9, m));
+  const set = async (time) => (await call(env, "POST", "/api/time", { time }, user)).status;
+  assert.equal((await call(env, "GET", "/api/me", null, user)).data.time, "09:00");
+  for (const bad of ["23:30", "24:00", "7:00", "07:10", "", null]) assert.equal(await set(bad), 400);
+  assert.equal((await call(env, "POST", "/api/time", { time: "07:30" })).status, 401);
+  assert.equal(await set("18:30"), 200);
+  assert.equal((await call(env, "GET", "/api/me", null, user)).data.time, "18:30");
+  await at(9, 0); await at(18, 25); await at(19, 30);
+  assert.equal(calls.length, 0);
+  await at(18, 30); await at(18, 35);
+  assert.equal(calls.length, 1);
+  await at(23, 0);
+  assert.equal(calls.length, 1);
+});
+
+test("예비 실행은 정한 시각 전이면 끝나고, 시각을 바꾸면 오늘 시도 기록을 지운다", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 31, 0, 7) }); // 한국 09:07
+  const early = async (d) => (await call(env, "GET", `/api/state?date=${d}`, null, bearer)).data.early;
+  assert.equal(await early("2026-12-31"), false);
+  env.DB.raw.exec("INSERT INTO runs (date, attempts) VALUES ('2026-12-31', 2)");
+  await call(env, "POST", "/api/time", { time: "10:00" }, user);
+  assert.equal(await early("2026-12-31"), true);
+  assert.equal(await early("2026-12-30"), false);
+  assert.equal(env.DB.raw.prepare("SELECT count(*) n FROM runs").get().n, 0);
+});
+
+const at = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 9, m); // 한국 시간
+
+test("알람: 끝나면 내일로, 안 끝나면 5분 뒤로 등록한다", async (t) => {
+  const env = makeEnv();
+  phone(env);
+  mockFetch(t, () => new Response(null, { status: 204 }));
+  await env.timer.run(at(30, 9));
+  assert.equal(env.alarm, at(30, 9, 5));
+  await call(env, "POST", "/api/ingest", day("2026-12-30", [item("a")]), bearer);
+  await env.timer.run(at(30, 9, 5)); // 알림을 보내고 끝
+  assert.equal(env.alarm, at(31, 9));
+  await env.timer.run(at(31, 9, 55)); // 한 시간 안에 못 끝나도 다음 날로
+  assert.equal(env.alarm, at(32, 9));
+  t.mock.method(env.DB, "prepare", () => { throw new Error("DB 오류"); });
+  await env.timer.run(at(32, 9)); // 오류가 나도 끊기지 않는다
+  assert.equal(env.alarm, at(32, 9, 5));
+});
+
+test("알람: 시각을 바꾸면 다시 등록하고, 멈추면 해제하고, 끊기면 앱을 열 때 되살린다", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  t.mock.timers.enable({ apis: ["Date"], now: at(30, 12) });
+  const set = async (time) => (await call(env, "POST", "/api/time", { time }, user)).data.next;
+  const me = () => call(env, "GET", "/api/me", null, user);
+  await me();
+  assert.equal(env.alarm, at(31, 9));
+  assert.equal(await set("18:30"), at(30, 18, 30));
+  assert.equal(env.alarm, at(30, 18, 30));
+  assert.equal(await set("07:00"), at(31, 7));
+  assert.equal(await set("11:30"), at(30, 12)); // 한 시간이 안 지났으면 바로
+  await me();
+  assert.equal(env.alarm, at(30, 12)); // 이미 있으면 그대로 둔다
+  await call(env, "POST", "/api/pause", { paused: true }, user);
+  await me();
+  assert.equal(env.alarm, null);
+  await set("20:00");
+  assert.equal(env.alarm, null);
+  await call(env, "POST", "/api/pause", { paused: false }, user);
+  assert.equal(env.alarm, at(30, 20));
+  assert.equal(nextStart("00:00", at(30, 23, 59)), at(31, 0));
+});
+
+test("가져오는 중인 날은 다시 들어와도 알 수 있고, 끝나거나 오래되면 사라진다", async (t) => {
+  const env = makeEnv(), user = await login(env);
+  t.mock.timers.enable({ apis: ["Date"], now: at(31, 12) });
+  mockFetch(t, () => new Response(null, { status: 204 }));
+  const pending = async () => (await call(env, "GET", "/api/days?from=2026-12-28&to=2026-12-28", null, user)).data.pending;
+  const ask = (date) => call(env, "POST", "/api/fetch-day", { date }, user);
+  await ask("2026-12-28"); await ask("2026-12-27");
+  assert.deepEqual((await pending()).sort(), ["2026-12-27", "2026-12-28"]);
+  await call(env, "POST", "/api/ingest", day("2026-12-28", [], { ok: false, again: true }), bearer);
+  assert.deepEqual(await pending(), ["2026-12-27"]);
+  t.mock.timers.tick(9 * 60e3);
+  assert.deepEqual(await pending(), []);
+  assert.equal((await ask("2026-12-27")).status, 200);
 });
 
 test("놓친 날 가져오기: 가능한 날만, 한 번만", async (t) => {

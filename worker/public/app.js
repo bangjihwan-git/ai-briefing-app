@@ -41,6 +41,7 @@ const addDays = (d, n) => new Date(Date.parse(d) + n * 86400e3).toISOString().sl
 const weekday = (d) => new Date(d).getUTCDay();
 const monday = (d) => addDays(d, -((weekday(d) + 6) % 7));
 const short = (d) => `${+d.slice(5, 7)}월 ${+d.slice(8)}일`;
+const clock = (t) => `${t < "12" ? "오전" : "오후"} ${+t.slice(0, 2) % 12 || 12}시${t.endsWith("30") ? " 30분" : ""}`;
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "") && !Number.isNaN(Date.parse(s));
 
 // ---------- 항목 ----------
@@ -90,7 +91,7 @@ function group(name, items, options, folded) {
 }
 
 /** 분야 탭과 판단별 묶음. 항목은 day 값을 가진다 */
-function browser(items, { raw = [], showDay = false, empty = "새로 소개할 소식이 없습니다" } = {}) {
+function browser(items, raw = []) {
   // 고른 탭은 주소에 두어 날짜를 옮기거나 뒤로 가도 유지한다
   const asked = new URLSearchParams(location.search).get("t");
   let tab = asked in FIELDS ? asked : "all";
@@ -99,7 +100,7 @@ function browser(items, { raw = [], showDay = false, empty = "새로 소개할 �
     const inTab = (c) => tab === "all" || c.field === tab;
     const mine = items.filter(inTab), links = raw.filter(inTab);
     const by = (v, paper) => mine.filter((c) => c.result.verdict === v && (paper === undefined || (c.field === "paper") === paper));
-    const opt = { showDay, tag: tab === "all" };
+    const opt = { tag: tab === "all" };
     const groups = links.length ? [el("ul", { class: "raw" }, links.map((c) => el("li", {}, out(c.url, c.title))))]
       : tab === "all" ? [
         group("도입 추천", by("도입 추천", false), opt),
@@ -112,7 +113,7 @@ function browser(items, { raw = [], showDay = false, empty = "새로 소개할 �
       el("div", { class: "tabs", role: "group", "aria-label": "분야" }, Object.entries({ all: "전체", ...FIELDS }).map(([f, name]) =>
         el("button", { type: "button", "aria-pressed": String(f === tab), onclick: () => pick(f) }, name,
           items.length > 0 && el("b", {}, String(f === "all" ? items.length : items.filter((c) => c.field === f).length))))),
-      ...(groups.some(Boolean) ? groups.filter(Boolean) : [el("p", { class: "empty" }, empty)]));
+      ...(groups.some(Boolean) ? groups.filter(Boolean) : [el("p", { class: "empty" }, "새로 소개할 소식이 없습니다")]));
     if (had) box.querySelector(".tabs [aria-pressed=true]").focus();
   };
   const pick = (f) => {
@@ -145,23 +146,23 @@ const gear = () => {
 const paint = (color) => { document.querySelector("meta[name=theme-color]").content = color; };
 
 /** 한 주 달력. 오늘까지는 모두 누를 수 있고, 브리핑이 없는 날은 흐리게 보인다 */
-function strip(date, dates, href, mark = true) {
+function strip(date, dates) {
   const from = monday(date);
   const older = dates.find((d) => d < from), newer = dates.findLast((d) => d > addDays(from, 6));
-  const edge = (to, sign, label) => (to ? el("a", { class: "edge", href: href(to), "aria-label": label }, sign) : el("span", { class: "edge", "aria-hidden": "true" }));
+  const edge = (to, sign, label) => (to ? el("a", { class: "edge", href: `/?d=${to}`, "aria-label": label }, sign) : el("span", { class: "edge", "aria-hidden": "true" }));
   return el("nav", { class: "strip", "aria-label": "날짜 선택" }, edge(older, "‹", "이전 주"),
     [0, 1, 2, 3, 4, 5, 6].map((i) => {
       const d = addDays(from, i), inner = [el("span", {}, DAYS[weekday(d)]), el("b", {}, String(+d.slice(8)))];
       const label = `${short(d)} ${DAYS[weekday(d)]}요일${d === me.today ? ", 오늘" : ""}${dates.includes(d) ? "" : ", 브리핑 없음"}`;
       const cls = `d${weekday(d)}${dates.includes(d) ? "" : " none"}${d === me.today ? " today" : ""}`;
-      return d <= me.today ? el("a", { href: `/?d=${d}`, class: cls, "aria-label": label, "aria-current": mark && d === date && "date" }, ...inner)
+      return d <= me.today ? el("a", { href: `/?d=${d}`, class: cls, "aria-label": label, "aria-current": d === date && "date" }, ...inner)
         : el("span", { class: "none" }, ...inner);
     }), edge(newer, "›", "다음 주"));
 }
 
 async function dayView(asked) {
   const date = asked || me.today, w = weekday(date);
-  const { dates, days: [day] } = await call(`/api/days?from=${date}&to=${date}`);
+  const { dates, pending, days: [day] } = await call(`/api/days?from=${date}&to=${date}`);
   paint(COLORS[w]);
   document.title = `${short(date)} AI 브리핑`;
   const picks = day?.items.filter((c) => c.field !== "paper" && c.result.verdict === "도입 추천").length;
@@ -169,37 +170,21 @@ async function dayView(asked) {
     : `${day.merged ? "주말까지 " : ""}${day.items.length}건 중 ${picks ? `도입 추천 ${picks}건` : "도입 추천은 없습니다"}`;
   const top = el("header", { class: `top d${w}` }, el("div", { class: "wrap" },
     el("div", { class: "line" }, el("h1", { "aria-label": `${short(date)} ${DAYS[w]}요일` }, `${+date.slice(5, 7)}월`), line && el("p", {}, line), gear()),
-    strip(date, dates, (d) => `/?d=${d}`)));
+    strip(date, dates)));
   const prev = dates.find((d) => d < date), failed = Object.keys(day?.failed ?? {});
   if (!day) {
     const near = prev ?? dates.at(-1);
-    return { top, body: [el("p", { class: "empty" }, date === me.today ? "아직 정리 전입니다. 매일 오전 9시에 정리합니다. " : `${short(date)}에는 정리한 브리핑이 없습니다. `,
+    return { top, body: [el("p", { class: "empty" }, date === me.today ? me.paused ? "오늘은 아직 정리하지 않았습니다. " : `아직 정리 전입니다. 매일 ${clock(me.time)}에 정리합니다. ` : `${short(date)}에는 정리한 브리핑이 없습니다. `,
       near && el("a", { href: `/?d=${near}` }, `${short(near)} 브리핑 보기`)),
-    date > addDays(me.today, -30) && fetcher(date)] };
+    date > addDays(me.today, -30) && fetcher(date, pending)] };
   }
   return { top, body: [
     day.error && warn("모든 모델이 요약에 실패했습니다. ", day.error),
-    !day.ok && date > addDays(me.today, -30) && fetcher(date, "다시 정리하기"),
+    !day.ok && date > addDays(me.today, -30) && fetcher(date, pending, "다시 정리하기"),
     failed.length > 0 && warn(`가져오지 못한 곳: ${failed.join(", ")}`),
-    browser(day.items.map((c) => ({ ...c, day: date })), { raw: day.raw }),
+    browser(day.items.map((c) => ({ ...c, day: date })), day.raw),
     day.model && el("p", { class: "foot" }, `${day.model} 모델이 정리했습니다.`, day.note && ` ${day.note}`),
   ] };
-}
-
-async function weekView(asked) {
-  const from = monday(asked || me.today), to = addDays(from, 6);
-  const { dates, days } = await call(`/api/days?from=${from}&to=${to}`);
-  paint("#16181d");
-  document.title = "주간 AI 브리핑";
-  // 최신 날짜부터 오므로 같은 소식은 처음 것만 남긴다
-  const seen = new Set();
-  const items = days.flatMap((d) => d.items.map((c) => ({ ...c, day: d.date }))).filter((c) => !seen.has(c.url) && seen.add(c.url));
-  const bad = days.filter((d) => !d.ok).map((d) => short(d.date)).reverse();
-  return {
-    top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("div", { class: "line" }, el("h1", { class: "small" }, `${short(from)}부터 ${short(to)}`), gear()),
-      el("p", { class: "line" }, `${days.length}일 동안 ${items.length}건`), strip(from, dates, (d) => `/?w=${monday(d)}`, false))),
-    body: [bad.length > 0 && warn(`정리에 실패한 날: ${bad.join(", ")}`), browser(items, { showDay: true, empty: "이 주에는 소식이 없습니다" })],
-  };
 }
 
 function searchView(q) {
@@ -227,9 +212,26 @@ function searchView(q) {
   return { top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, "검색"), form)), body: [result] };
 }
 
-/** 브리핑이 없는 날을 가져오는 버튼. 끝나면 그날 화면을 연다 */
-function fetcher(date, label = "이 날 브리핑 가져오기") {
+/** 브리핑이 없는 날을 가져오는 버튼. 끝나면 그날 화면을 연다. 이미 가져오는 중이면 진행 상태부터 보인다 */
+function fetcher(date, pending, label = "이 날 브리핑 가져오기") {
   const status = el("p", { role: "status" });
+  const wait = async () => {
+    b.disabled = true;
+    b.textContent = "가져오는 중…";
+    status.textContent = `${short(date)} 소식을 모아 정리하고 있습니다. 보통 1~2분 걸립니다. 앱을 닫아도 되고, 끝나면 알림이 옵니다.`;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 6000));
+      if (!b.isConnected) return;
+      const now = await call(`/api/days?from=${date}&to=${date}`).catch(() => null);
+      if (!b.isConnected) return;
+      if (!now || now.pending.includes(date)) continue;
+      if (now.days.length) return go(`${location.origin}/?d=${date}`);
+      break;
+    }
+    status.textContent = "가져오지 못했습니다. 다시 눌러 주세요.";
+    b.textContent = label;
+    b.disabled = false;
+  };
   const b = el("button", { type: "button", class: "main", onclick: async () => {
     b.disabled = true;
     status.textContent = "요청하는 중…";
@@ -240,15 +242,9 @@ function fetcher(date, label = "이 날 브리핑 가져오기") {
       b.disabled = false;
       return;
     }
-    status.textContent = `${short(date)} 소식을 모아 정리하는 중… 1~2분 걸립니다. 앱을 닫아도 되고, 끝나면 알림이 옵니다.`;
-    for (let i = 0; i < 30 && b.isConnected; i++) {
-      await new Promise((r) => setTimeout(r, 8000));
-      const { days: [day] } = await call(`/api/days?from=${date}&to=${date}`).catch(() => ({ days: [] }));
-      if (day?.ok && b.isConnected) return go(`${location.origin}/?d=${date}`);
-    }
-    status.textContent = "아직 끝나지 않았습니다. 잠시 뒤 이 날짜를 다시 열어 보세요.";
-    b.disabled = false;
+    wait();
   } }, label);
+  if (pending.includes(date)) setTimeout(wait);
   return el("div", { class: "ask" }, b, status);
 }
 
@@ -273,22 +269,41 @@ function toggle(name, help, on, work) {
 async function settingsView() {
   paint("#16181d");
   document.title = "설정 - AI 브리핑";
-  const { dates, bad } = await call(`/api/days?from=${me.today}&to=${me.today}`);
+  const { dates, bad, pending } = await call(`/api/days?from=${me.today}&to=${me.today}`);
   const missing = Array.from({ length: 30 }, (_, i) => addDays(me.today, -i)).filter((d) => !dates.includes(d) || bad.includes(d));
   const select = el("select", { "aria-label": "가져올 날짜" }, missing.map((d) =>
-    el("option", { value: d }, `${short(d)} ${DAYS[weekday(d)]}요일${d === me.today ? " (오늘)" : ""}${bad.includes(d) ? " - 실패한 날" : ""}`)));
+    el("option", { value: d, selected: d === pending[0] }, `${short(d)} ${DAYS[weekday(d)]}요일${d === me.today ? " (오늘)" : ""}${pending.includes(d) ? " - 가져오는 중" : bad.includes(d) ? " - 실패한 날" : ""}`)));
   const slot = el("div");
-  const place = () => slot.replaceChildren(fetcher(select.value, "가져오기"));
+  const place = () => slot.replaceChildren(fetcher(select.value, pending, "가져오기"));
   select.addEventListener("change", place);
   if (missing.length) place();
+  const saved = el("p", { class: "help", role: "status" });
+  const when = el("select", { "aria-label": "수집 시각", disabled: me.paused, onchange: async () => {
+    when.disabled = true;
+    saved.textContent = "저장하는 중…";
+    try {
+      const { next } = await call("/api/time", "POST", { time: when.value });
+      me.time = when.value;
+      const done = dates.includes(me.today), first = new Date(next + 9 * 3600e3).toISOString().slice(0, 10);
+      saved.textContent = "저장했습니다. " + (!done && next <= Date.now() + 60e3 ? "오늘 브리핑을 지금 모으기 시작합니다."
+        : `${done || first > me.today ? "내일" : "오늘"}부터 ${clock(me.time)}에 모읍니다.`);
+    } catch (e) {
+      when.value = me.time;
+      saved.textContent = `저장하지 못했습니다. ${e.message}`;
+    }
+    when.disabled = me.paused;
+  } }, Array.from({ length: 47 }, (_, i) => `${String(i >> 1).padStart(2, "0")}:${i % 2 ? "30" : "00"}`).map((t) =>
+    el("option", { value: t, selected: t === me.time }, clock(t))));
   const push = pushable() && Notification.permission === "granted" && !localStorage.getItem("no-push") && !!(await subscription());
   return {
     top: el("header", { class: "top plain" }, el("div", { class: "wrap" }, el("h1", { class: "small" }, "설정"))),
     body: [
       pushable() ? toggle("이 기기 알림", "브리핑이 준비되거나 실패하면 알려 줍니다.", push, (on) => (on ? turnOn() : turnOff()))
         : el("div", { class: "set" }, el("div", { class: "text" }, el("h2", {}, "이 기기 알림"), el("p", { class: "help" }, "이 브라우저에서는 알림을 받을 수 없습니다."))),
-      toggle("매일 아침 수집", "끄면 다시 켤 때까지 새 브리핑을 만들지 않습니다. 지난 브리핑은 그대로 볼 수 있습니다.", !me.paused,
-        (on) => call("/api/pause", "POST", { paused: !on })),
+      toggle("매일 자동 수집", "끄면 다시 켤 때까지 새 브리핑을 만들지 않습니다. 지난 브리핑은 그대로 볼 수 있습니다.", !me.paused,
+        async (on) => { await call("/api/pause", "POST", { paused: !on }); me.paused = !on; when.disabled = !on; }),
+      el("section", { class: "set tall" }, el("h2", {}, "수집 시각"),
+        el("p", { class: "help" }, "이 시각에 모으기 시작해 보통 2~3분 뒤 알림이 옵니다."), when, saved),
       el("section", { class: "set tall" }, el("h2", {}, "놓친 날 가져오기"),
         el("p", { class: "help" }, "최근 30일 가운데 브리핑이 없는 날을 고르세요. 그날의 출시 소식, 뉴스, 논문으로 만들고 GitHub 인기 순위는 빠집니다."),
         missing.length ? [select, slot] : el("p", {}, "빠진 날이 없습니다.")),
@@ -360,7 +375,7 @@ const button = (label, work, cls) => {
 async function notices() {
   const top = me.expiring.map((t) => warn(t.days > 0 ? `${t.name}이 ${t.days}일 뒤(${t.date}) 만료됩니다. 새로 등록해 주세요.` : `${t.name}이 만료되었습니다. 새로 등록해 주세요.`));
   if (me.paused) {
-    top.push(el("div", { class: "note" }, "아침 수집을 멈춰 두었습니다.",
+    top.push(el("div", { class: "note" }, "자동 수집을 멈춰 두었습니다.",
       el("div", { class: "row" }, button("다시 시작", () => call("/api/pause", "POST", { paused: false }), "main"))));
   }
   if (!pushable()) return top;
@@ -378,7 +393,7 @@ let turn = 0;
 async function show() {
   const mine = ++turn;
   const p = new URLSearchParams(location.search);
-  const view = p.has("s") ? "settings" : p.has("q") ? "search" : p.has("w") ? "week" : "today";
+  const view = p.has("s") ? "settings" : p.has("q") ? "search" : "today";
   for (const a of $("bar").children) {
     if (a.dataset.view === view) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -388,7 +403,7 @@ async function show() {
   try {
     me = await call("/api/me");
     const pick = (k) => (isDate(p.get(k)) ? p.get(k) : null);
-    page = view === "settings" ? await settingsView() : view === "search" ? searchView(p.get("q")) : view === "week" ? await weekView(pick("w")) : await dayView(pick("d"));
+    page = view === "settings" ? await settingsView() : view === "search" ? searchView(p.get("q")) : await dayView(pick("d"));
   } catch (e) {
     if (e.status === 401) {
       $("app").hidden = true;

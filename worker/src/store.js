@@ -1,5 +1,6 @@
 export const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const KEEP_DAYS = 30, HISTORY_DAYS = 90;
+const PENDING = 8 * 60e3; // 이만큼 지나도 결과가 없으면 다시 요청할 수 있게 한다
 
 export const kst = (now = Date.now()) => new Date(now + 9 * 3600e3);
 export const kstDate = (now) => kst(now).toISOString().slice(0, 10);
@@ -40,9 +41,10 @@ export async function loadState(db, date) {
     db.prepare("SELECT date, body, source FROM items WHERE date >= ? AND date < ? ORDER BY date, pos").bind(addDays(date, -7), date),
     db.prepare("SELECT ok FROM days WHERE date = ?").bind(date),
   ]);
-  const past = date < kstDate();
+  const past = date < kstDate(), { paused, time } = await loadSettings(db);
   return {
-    paused: await isPaused(db),
+    paused,
+    early: !past && minutesSince(time) < 0,
     // 지난 날은 실패했던 결과를 새로 만들 수 있다
     done: today.results.some((d) => d.ok || !past),
     history: history.results,
@@ -53,25 +55,46 @@ export async function loadState(db, date) {
   };
 }
 
-export async function loadDays(db, from, to) {
-  const [days, items, dates] = await db.batch([
+export async function loadDays(db, from, to, now = Date.now()) {
+  const [days, items, dates, pending] = await db.batch([
     db.prepare("SELECT * FROM days WHERE date BETWEEN ? AND ? ORDER BY date DESC").bind(from, to),
     db.prepare("SELECT date, body FROM items WHERE date BETWEEN ? AND ? ORDER BY date DESC, pos").bind(from, to),
     db.prepare("SELECT date, ok FROM days ORDER BY date DESC"),
+    db.prepare("SELECT date FROM requests WHERE at > ?").bind(now - PENDING),
   ]);
   return {
     dates: dates.results.map((d) => d.date),
+    pending: pending.results.map((d) => d.date),
     bad: dates.results.filter((d) => !d.ok).map((d) => d.date),
     days: days.results.map((d) => dayOut(d, items.results.filter((i) => i.date === d.date).map((i) => JSON.parse(i.body)))),
   };
 }
 
-export async function isPaused(db) {
-  return (await db.prepare("SELECT value FROM settings WHERE name = 'paused'").first())?.value === "1";
+/** 30분 단위. 실패를 다시 시도하고 알리는 데 한 시간을 쓰므로 자정을 넘지 않게 23:00까지만 받는다 */
+export const TIME = /^(([01]\d|2[0-2]):[03]0|23:00)$/;
+
+export async function loadSettings(db) {
+  const { results } = await db.prepare("SELECT name, value FROM settings").all();
+  const s = Object.fromEntries(results.map((r) => [r.name, r.value]));
+  return { paused: s.paused === "1", time: s.time ?? "09:00" };
 }
 
-export const setPaused = (db, on) =>
-  db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('paused', ?)").bind(on ? "1" : "0").run();
+/** 수집 시각부터 지난 분. 아직 전이면 음수 */
+export function minutesSince(time, now = Date.now()) {
+  const [h, m] = time.split(":").map(Number), k = kst(now);
+  return (k.getUTCHours() - h) * 60 + k.getUTCMinutes() - m;
+}
+
+const setting = (db, name, value) => db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)").bind(name, value);
+
+export const setPaused = (db, on) => setting(db, "paused", on ? "1" : "0").run();
+
+/** 오늘 이미 시도한 기록을 지워 새 시각에 다시 돌게 한다 */
+export const setTime = (db, time) => db.batch([setting(db, "time", time), db.prepare("DELETE FROM runs WHERE date = ?").bind(kstDate())]);
+
+/** 가져오는 중으로 표시한다. 결과가 저장되면 saveDay가 지운다 */
+export const markPending = (db, date) =>
+  db.prepare("INSERT OR REPLACE INTO requests (date, at) VALUES (?, ?)").bind(date, Date.now()).run();
 
 /** 이 날짜를 지금 가져올 수 없는 이유. 가져올 수 있으면 null */
 export async function whyNot(db, date, now = Date.now()) {
@@ -79,7 +102,7 @@ export async function whyNot(db, date, now = Date.now()) {
   if (date > today || date < addDays(today, -KEEP_DAYS + 1)) return "최근 30일 안의 날짜만 가져올 수 있습니다";
   if ((await db.prepare("SELECT ok FROM days WHERE date = ?").bind(date).first())?.ok) return "이미 브리핑이 있는 날입니다";
   const asked = await db.prepare("SELECT at FROM requests WHERE date = ?").bind(date).first();
-  return asked && now - asked.at < 5 * 60e3 ? "이미 가져오는 중입니다. 1~2분 뒤 다시 확인해 주세요" : null;
+  return asked && now - asked.at < PENDING ? "이미 가져오는 중입니다. 1~2분 뒤 다시 확인해 주세요" : null;
 }
 
 export async function search(db, q) {

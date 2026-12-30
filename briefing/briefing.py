@@ -661,6 +661,9 @@ def main():
     if state.get("paused") and not (a.force or a.date):
         log("앱에서 수집을 멈춰 두어 끝냄")
         return
+    if state.get("early") and not (a.force or a.date):
+        log("앱에서 정한 수집 시각 전이라 끝냄")
+        return
     if state["done"] and not a.force:
         log("오늘 브리핑이 이미 있어 끝냄")
         return

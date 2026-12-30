@@ -24,8 +24,6 @@ main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 h1.small{font-size:30px;line-height:1.25;font-weight:800;letter-spacing:-.03em}
 .line{display:flex;align-items:baseline;gap:10px;font-size:15px;font-weight:600}
 .line h1{flex:none;font-size:20px;font-weight:800;letter-spacing:-.02em}
-.line+.line{margin-top:2px}
-.line h1.small{font-size:26px}
 .gear{display:grid;place-items:center;width:44px;height:44px;margin:-10px -10px -10px auto;border-radius:12px;color:inherit;align-self:center}
 .gear svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .strip{display:grid;grid-template-columns:30px repeat(7,1fr) 30px;margin:10px -12px 0}
@@ -36,7 +34,6 @@ h1.small{font-size:30px;line-height:1.25;font-weight:800;letter-spacing:-.03em}
 .strip .none b{font-weight:400}
 .strip .today b{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
 .strip [aria-current]{background:var(--on,#fff);color:var(--day)}
-.plain .strip a[class^=d]:not(.none){background:var(--day);color:var(--on,#fff);margin:0 2px}
 .top form{margin:16px 0 8px}
 .top input{width:100%;min-height:50px;padding:8px 16px;border:0;border-radius:12px;background:#fff;color:#14161a;color-scheme:light}
 
@@ -87,7 +84,9 @@ button:disabled{opacity:.5}
 .ask p{margin-top:12px;color:var(--sub);font-size:15px}
 .note+.ask{margin-top:16px}
 .set{display:flex;align-items:center;gap:20px;padding:22px 0;border-bottom:1px solid var(--line)}
-.set.tall{display:block;border:0}
+.set.tall{display:block}
+.set:last-child{border:0}
+select:disabled{opacity:.5}
 .set h2{font-size:18px;font-weight:700;letter-spacing:-.015em}
 .help{margin-top:4px;color:var(--sub);font-size:15px;line-height:1.55}
 .help[role=alert]{color:var(--warn)}
@@ -114,7 +113,6 @@ select{width:100%;min-height:50px;margin:16px 0 12px;padding:8px 14px;border:1px
 #login-error{margin-top:12px;color:var(--warn)}
 @media (hover:hover){
   .strip a:not([aria-current]):hover{background:rgb(255 255 255/.18)}
-  .plain .strip a[class^=d]:not(.none):hover{background:var(--day);filter:brightness(1.2)}
   .tabs button:hover,#bar a:hover{color:var(--ink)}
   .item>summary:hover .title,.foot button:hover{text-decoration:underline;text-underline-offset:3px}
   .links a:first-child:hover{background:var(--line)}

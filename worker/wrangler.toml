@@ -5,7 +5,15 @@ workers_dev = true
 preview_urls = false
 
 [triggers]
-crons = ["*/5 0 * * *"]  # 한국 시간 09:00~09:55
+crons = []  # 예약 대신 앱에서 바꿀 수 있는 알람(Timer)을 쓴다
+
+[[durable_objects.bindings]]
+name = "TIMER"
+class_name = "Timer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Timer"]
 
 [vars]
 GH_REPO = "bangjihwan-git/ai-briefing-app"

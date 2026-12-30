@@ -1,46 +1,14 @@
 import { checkKey, hasSession, sameSecret, sessionCookie } from "./auth.js";
-import { message, publicKey, send } from "./push.js";
-import { DATE, isPaused, kstDate, loadDays, loadState, saveDay, search, setPaused, whyNot } from "./store.js";
-import { dispatch, watch } from "./watch.js";
+import { pushDay, pushTo, vapidKey } from "./notify.js";
+import { publicKey } from "./push.js";
+import { DATE, TIME, kstDate, loadDays, loadSettings, loadState, markPending, saveDay, search, setPaused, setTime, whyNot } from "./store.js";
+import { Timer, timer } from "./timer.js";
+import { dispatch } from "./watch.js";
+
+export { Timer };
 
 const json = (data, status = 200, headers = {}) =>
   Response.json(data, { status, headers: { "cache-control": "no-store", ...headers } });
-
-const vapidKey = (env) => JSON.parse(env.VAPID_PRIVATE_KEY);
-
-async function pushTo(env, subs, title, body, path) {
-  let sent = 0;
-  const errors = [];
-  for (const sub of subs) {
-    try {
-      const r = await send(sub, message(title, body, env.APP_URL + path), vapidKey(env), `https://github.com/${env.GH_REPO}`);
-      if (r.status >= 200 && r.status < 300) sent++;
-      else errors.push(`${new URL(sub.endpoint).host} ${r.status} ${r.detail}`);
-      if (r.status === 404 || r.status === 410) {
-        await env.DB.prepare("DELETE FROM subs WHERE endpoint = ?").bind(sub.endpoint).run();
-      }
-    } catch (e) {
-      errors.push(String(e).slice(0, 200));
-    }
-  }
-  if (errors.length) console.error("알림 실패", errors);
-  return { sent, errors };
-}
-
-async function pushAll(env, title, body, path) {
-  const { results } = await env.DB.prepare("SELECT endpoint, p256dh, auth FROM subs").all();
-  return pushTo(env, results, title, body, path);
-}
-
-/** 저장된 하루의 알림을 한 번만 보낸다 */
-async function pushDay(env, date) {
-  const day = await env.DB.prepare("SELECT message, pushed_at FROM days WHERE date = ?").bind(date).first();
-  if (!day) return { error: "저장된 결과가 없음" };
-  if (!day.message || day.pushed_at) return { skipped: true };
-  const r = await pushAll(env, "AI 브리핑", day.message, `/?d=${date}`);
-  if (r.sent) await env.DB.prepare("UPDATE days SET pushed_at = CURRENT_TIMESTAMP WHERE date = ?").bind(date).run();
-  return r;
-}
 
 /** 만료가 30일 안으로 다가온 토큰 */
 export function expiring(env, now = Date.now()) {
@@ -57,15 +25,16 @@ function badPayload(p) {
 }
 
 // 수집기(GitHub Actions)만 쓰는 주소
-async function collectorApi(route, request, env, url) {
+async function collectorApi(route, request, env, url, ctx) {
   const given = (request.headers.get("authorization") || "").replace(/^Bearer /, "");
   if (!(await sameSecret(env.INGEST_TOKEN, given))) return json({ error: "권한 없음" }, 401);
   if (route === "GET /api/state") {
     const date = url.searchParams.get("date");
+    ctx.waitUntil(timer(env, "ensure")); // GitHub 예비 실행도 끊긴 알람을 되살린다
     return DATE.test(date) ? json(await loadState(env.DB, date)) : json({ error: "date" }, 400);
   }
   if (route === "POST /api/dispatch") {
-    // 토큰을 새로 등록한 뒤 09시를 기다리지 않고 확인하는 용도
+    // 토큰을 새로 등록한 뒤 수집 시각을 기다리지 않고 확인하는 용도
     try {
       return json({ ok: true, expires: await dispatch(env) });
     } catch (e) {
@@ -83,9 +52,9 @@ async function collectorApi(route, request, env, url) {
   return DATE.test(body?.date) ? json(await pushDay(env, body.date)) : json({ error: "date" }, 400);
 }
 
-async function api(request, env, url) {
+async function api(request, env, url, ctx) {
   const route = `${request.method} ${url.pathname}`;
-  if (["GET /api/state", "POST /api/ingest", "POST /api/notify", "POST /api/dispatch"].includes(route)) return collectorApi(route, request, env, url);
+  if (["GET /api/state", "POST /api/ingest", "POST /api/notify", "POST /api/dispatch"].includes(route)) return collectorApi(route, request, env, url, ctx);
 
   let body = {};
   if (request.method !== "GET") {
@@ -105,8 +74,9 @@ async function api(request, env, url) {
 
   switch (route) {
     case "GET /api/me":
+      ctx.waitUntil(timer(env, "ensure"));
       // 열 때마다 기간을 늘려 계속 쓰는 기기는 로그아웃되지 않게 한다
-      return json({ vapid: publicKey(vapidKey(env)), today: kstDate(), paused: await isPaused(env.DB), expiring: expiring(env) }, 200, { "set-cookie": await sessionCookie(env) });
+      return json({ vapid: publicKey(vapidKey(env)), today: kstDate(), ...(await loadSettings(env.DB)), expiring: expiring(env) }, 200, { "set-cookie": await sessionCookie(env) });
     case "GET /api/days": {
       const from = url.searchParams.get("from"), to = url.searchParams.get("to");
       if (!DATE.test(from) || !DATE.test(to)) return json({ error: "날짜가 올바르지 않습니다" }, 400);
@@ -119,7 +89,12 @@ async function api(request, env, url) {
     case "POST /api/pause":
       if (typeof body.paused !== "boolean") return json({ error: "잘못된 형식" }, 400);
       await setPaused(env.DB, body.paused);
+      await timer(env, "reset");
       return json({ ok: true });
+    case "POST /api/time":
+      if (!TIME.test(body.time)) return json({ error: "시각이 올바르지 않습니다" }, 400);
+      await setTime(env.DB, body.time);
+      return json(await timer(env, "reset"));
     case "POST /api/fetch-day": {
       const { date } = body;
       if (!DATE.test(date)) return json({ error: "날짜가 올바르지 않습니다" }, 400);
@@ -131,7 +106,7 @@ async function api(request, env, url) {
       } catch (e) {
         return json({ error: e.message }, 502);
       }
-      await env.DB.prepare("INSERT OR REPLACE INTO requests (date, at) VALUES (?, ?)").bind(date, Date.now()).run();
+      await markPending(env.DB, date);
       return json({ ok: true });
     }
     case "POST /api/subs": {
@@ -153,17 +128,14 @@ async function api(request, env, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
-      return await api(request, env, url);
+      return await api(request, env, url, ctx);
     } catch (e) {
       console.error(e);
       return json({ error: "서버 오류" }, 500);
     }
-  },
-  async scheduled(event, env) {
-    await watch(env, event.scheduledTime, { pushDay, pushAll });
   },
 };

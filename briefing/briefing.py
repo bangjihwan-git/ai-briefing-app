@@ -532,7 +532,7 @@ def compose(chosen, failed, error, merged, weekend):
         return "브리핑 실패: 요약 없이 링크만 저장함"
     if weekend:
         return None
-    rec = sum(c["result"]["verdict"] == "도입 추천" for c in chosen)
+    rec = sum(c["field"] != "paper" and c["result"]["verdict"] == "도입 추천" for c in chosen)
     papers = sum(c["field"] == "paper" for c in chosen)
     text = f"{len(chosen)}건 · 도입 추천 {rec}" + (f" · 논문 {papers}" if papers else "") if chosen else "새로 소개할 소식 없음"
     return text + (" · 주말 소식 포함" if merged else "") + (f" / 수집 실패: {', '.join(failed)}" if failed else "")

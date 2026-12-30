@@ -142,9 +142,9 @@ async function dayView(asked) {
   const date = asked || me.today, w = weekday(date);
   const { dates, days: [day] } = await call(`/api/days?from=${date}&to=${date}`);
   paint(COLORS[w]);
-  const picks = day?.items.filter((c) => c.result.verdict === "도입 추천").length;
+  const picks = day?.items.filter((c) => c.field !== "paper" && c.result.verdict === "도입 추천").length;
   const line = !day ? "" : day.error ? "요약하지 못해 링크만 모았습니다" : !day.items.length ? "새로 소개할 소식이 없습니다"
-    : `${day.merged ? "주말까지 " : ""}${day.items.length}건을 골랐고, ${picks ? `${picks}건은 써 볼 만합니다` : "바로 쓸 만한 것은 없습니다"}`;
+    : `${day.merged ? "주말까지 " : ""}${day.items.length}건을 골랐고, ${picks ? `도구와 소식 ${picks}건은 써 볼 만합니다` : "바로 쓸 만한 것은 없습니다"}`;
   const top = el("header", { class: `top d${w}` }, el("div", { class: "wrap" },
     el("h1", {}, el("span", { class: "num" }, String(+date.slice(8))), el("span", { class: "when" }, `${+date.slice(5, 7)}월`, el("br"), `${DAYS[w]}요일`)),
     line && el("p", { class: "line" }, line), strip(date, dates, (d) => `/?d=${d}`)));
